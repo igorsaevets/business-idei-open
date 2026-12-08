@@ -1,0 +1,67 @@
+# Secrets
+.env
+*.key
+*.pem
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Large data (keep in 03_RESEARCH/USA_MARKET/data/ but don't commit huge)
+*.csv
+!01_BACKLOG/IDEAS.csv
+# журнал решений по гейтам — источник истины, как и реестр (ADR-009); до 2026-11-16 его скрывало правило *.csv
+!01_BACKLOG/GATE_LOG.csv
+# малые сводки-доказательства для чисел в LENSES (крупные выгрузки по-прежнему не коммитим)
+!03_RESEARCH/DEMAND_RADAR/data/atlassian_dc_gap_2026-11-16.csv
+!03_RESEARCH/DEMAND_RADAR/data/cms_lsc_tags_2026-11-16.csv
+# сводка G2 по штатам для IDEA-009 и IDEA-010 (cms_tag_breakdown.py)
+!03_RESEARCH/DEMAND_RADAR/data/cms_tag_states_2026-11-20.csv
+# радар наград (award_radar.py, ADR-031): сводки по нишам без имён исполнителей; сырые выгрузки — вне git
+!03_RESEARCH/DEMAND_RADAR/data/award_niches_2026-11-23.csv
+!03_RESEARCH/DEMAND_RADAR/data/award_niches_naics_2026-11-23.csv
+# радар v2 (ADR-033); до 2026-11-23 были добавлены через `git add -f` без исключения (E-895, ADR-034)
+!03_RESEARCH/DEMAND_RADAR/data/award_niches_v2_psc_2026-11-23.csv
+!03_RESEARCH/DEMAND_RADAR/data/award_niches_v2_naics_2026-11-23.csv
+# сила конкурентов (промпт 22б): выборка фирм по протоколу COMPETITOR_STRENGTH_2026-11-24.md
+!03_RESEARCH/USA_MARKET/data/competitor_strength_2026-11-24.csv
+# разбор архива ChatGPT: в git — только метод, имена проектов и выводы; расшифровки и индексы с личными данными — нет
+!03_RESEARCH/CHATGPT_ARCHIVE/project_names.csv
+!03_RESEARCH/CHATGPT_ARCHIVE/inventory_chatgpt_2026-06-12.csv
+!03_RESEARCH/CHATGPT_ARCHIVE/ideas_from_archive.csv
+# opportunity radar (ADR-042): только обезличенные факты и генерируемый вид; сырые интервью сюда запрещены
+!03_RESEARCH/OPPORTUNITY_RADAR/rounds/*/observations.csv
+!03_RESEARCH/OPPORTUNITY_RADAR/rounds/*/candidates.csv
+03_RESEARCH/CHATGPT_ARCHIVE/_derived/
+03_RESEARCH/CHATGPT_ARCHIVE/_sources/
+# разбор выгрузки Claude: перепись, индексы, расшифровки — личные данные, только локально
+03_RESEARCH/CLAUDE_ARCHIVE/_derived/
+03_RESEARCH/CLAUDE_ARCHIVE/_sources/
+# ответы второго мнения по выгрузке Claude: копии из D:\AI_Scratch, могут цитировать обезличенные отрывки — только локально
+03_RESEARCH/CLAUDE_ARCHIVE/_panel/
+*.xlsx
+!**/07_EVIDENCE/*.xlsx
+# таблица публичных покупок — доказательство маршрута G3 public_purchases (ADR-034): данные публичные, иначе *.csv её скроет (E-895)
+!02_IDEAS/*/07_EVIDENCE/*public-purchases*.csv
+
+# Temp
+*.tmp
+*.log
+
+# Panel bulk never lives in the project (rule scratch-root: D:\AI_Scratch\ai-projects\<task>-panel\)
+07_SYSTEM/reviews/**/attach-vetted/
+*.ndjson
+**/diagnostics.json
+
+# ideas registry write lock (07_SYSTEM/scripts/ideas_lib.py); *.tmp above covers atomic-write temp files
+01_BACKLOG/.registry.lock
+
+# Playwright MCP (Extension) пишет снимки страниц в корень проекта; в них адреса аккаунтов владельца — только локально (2026-11-21)
+.playwright-mcp/
