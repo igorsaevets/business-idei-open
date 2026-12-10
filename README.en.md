@@ -2,7 +2,7 @@
 
 [Русский](README.md) · **English** · [中文](README.zh-CN.md) · [हिन्दी](README.hi.md)
 
-> **Open copy.** The project is run in a private working repository. Its open copy without the owner's personal data is the `business-idei-open` repository under the MIT licence: the method, gates, scripts, templates, ideas and radars. References such as “ADR-NNN” and “R-NNN” point to the decision log and risk register of the working repository; the copy has blank templates instead. The copy is built and checked by `07_SYSTEM/scripts/publish_open.py`.
+> **Two repositories.** The project is run in the working repository `business-idei`, public since 2026-12-10, with the full history, decision log and diaries. Its open copy without the owner's personal data is the `business-idei-open` repository under the MIT licence: the method, gates, scripts, templates, ideas and radars. References such as “ADR-NNN” and “R-NNN” point to the decision log and risk register of the working repository; the copy has blank templates instead. The copy is built and checked by `07_SYSTEM/scripts/publish_open.py`.
 
 An R&D department staffed by AI agents. We look for a business niche in the US and test demand with public data: government purchases, regulators' data and public registries. A weak idea is closed early and cheaply — before any investment, hiring or advertising.
 
@@ -111,7 +111,7 @@ For an agent: read `AGENTS.md` → `MEMORY.md` → `00_META/ROADMAP.md` → `01_
 
 ## Licence
 
-The open copy is distributed under the MIT licence; copyright holder and author: Igor Saevets (the `LICENSE` and `AUTHORS` files in the copy). The working repository is private.
+Both repositories are distributed under the MIT licence; copyright holder and author: Igor Saevets (the `LICENSE` and `AUTHORS` files).
 
 ---
-*Created 2026-10-28. Description updated 2026-12-08. This is a translation of the Russian README.md; if they differ, the Russian text prevails.*
+*Created 2026-10-28. Description updated 2026-12-10. This is a translation of the Russian README.md; if they differ, the Russian text prevails.*
