@@ -18,7 +18,7 @@ An R&D department staffed by AI agents. We look for a business niche in the US a
 
 **3. AI agents invent numbers and forget decisions between sessions.**
 - **Pain.** In this project a sub-agent counted "about 10 competitors nationwide" from search snippets, while an industry directory listed 81. A green self-test of 53 checks actually protected 34 of 131 rules.
-- **How we solve it.** Memory and rules live in files, and every decision is an ADR record. A number comes only from a primary source, otherwise "—". Only scripts write the idea registry. `validate.py` checks it before every commit, and the scripts themselves are covered by 286 tests and mutation testing.
+- **How we solve it.** Memory and rules live in files, and every decision is an ADR record. A number comes only from a primary source, otherwise "—". Only scripts write the idea registry. `validate.py` checks it before every commit, and the scripts themselves are covered by a self-test and mutation testing.
 
 **Why this approach.** In four randomized controlled trials with 759 firms, entrepreneurs who tested ideas like scientific hypotheses terminated weak ideas more often ([Camuffo et al., 2024](https://openaccess.city.ac.uk/id/eprint/32437/)).
 
@@ -29,9 +29,9 @@ An R&D department staffed by AI agents. We look for a business niche in the US a
 ## Done so far (as of 2026-12-08)
 
 - 14 ideas tested: 11 closed with a recorded reason, 3 on hold. None has reached gate G4 "Money" — the business has not been found yet.
-- The gate log holds 32 decisions; the project decision log holds 47 ADR records.
+- As of 2026-12-10 the gate log holds 34 decisions; the project decision log holds 54 ADR records.
 - The government-purchase radar went through 65,857 federal contracts from one year (USAspending, $25K–350K, competed). It picked niches by rules written down before counting.
-- Scripts are checked: `selftest.py` passes 286 of 286. Mutation testing (2026-12-06): 176 of 178 checks are protected by tests; 2 duplicate each other by design.
+- Scripts are checked (2026-12-10): `selftest.py` passes 316 of 316; mutation testing: 186 of 188 checks are protected by tests, 2 duplicate each other by design.
 - Calibration showed a weak spot: the G1 score does not yet separate future failures. Of the 13 ideas that passed G1, 10 were closed later. So the search now starts with the opportunity radar: first facts about buyers and their spending, then the idea (ADR-042).
 
 ## How it works

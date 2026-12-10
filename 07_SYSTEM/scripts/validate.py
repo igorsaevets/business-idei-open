@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import math
 import re
 import subprocess
 import sys
@@ -55,10 +56,12 @@ class Ctx:
 
 
 def _f(x):
+    """Число или None. NaN и бесконечность — не число: `nan < порог` = False, и порог молчал бы (V6, ADR-054)."""
     try:
-        return float(x)
+        v = float(x)
     except (TypeError, ValueError):
         return None
+    return v if math.isfinite(v) else None
 
 
 def _i(x):
@@ -191,6 +194,8 @@ def check_route_fields(c: Ctx, g: dict, keys: list[str], where: str, r: dict):
             and all(_int(tb.get(x)) and tb[x] >= 0 for x in ("offers_known_min", "offers_median_max"))):
         c.E("POLICY", f"{where}: table — нужны непустой yes, price_min_key из {', '.join(L.HYP_KEYS)}, "
                       "целые offers_known_min и offers_median_max ≥ 0")
+    if "buyers_min" in tb and not (_int(tb["buyers_min"]) and tb["buyers_min"] >= 1):
+        c.E("POLICY", f"{where}: table.buyers_min — целое ≥ 1 (сколько разных покупателей нужно)")
 
 
 def check_ideas(c: Ctx):
@@ -234,7 +239,7 @@ def check_ideas(c: Ctx):
         for col in ("score_lo", "score_hi"):
             if i[col] and _f(i[col]) is None:
                 c.E("SCHEMA", f"{loc}: {col} {i[col]!r} не число")
-        if i["unknowns"] and _i(i["unknowns"]) is None:
+        if i["unknowns"] and (_i(i["unknowns"]) is None or _i(i["unknowns"]) < 0):
             c.E("SCHEMA", f"{loc}: unknowns {i['unknowns']!r}")
         if i["knockout"] and i["knockout"] not in L.KO_VALUES:
             c.E("SCHEMA", f"{loc}: knockout {i['knockout']!r}")
@@ -295,6 +300,12 @@ def check_log(c: Ctx):
             continue
         if not L.REVIEWER_RE.match(r["reviewer"]):
             c.E("SCHEMA", f"{loc}: reviewer {r['reviewer']!r} — нужно owner или agent:<имя>")
+        for col in ("score_lo", "score_hi"):           # в любой строке, не только в Go: NaN и inf — не число (V6)
+            if r[col] and _f(r[col]) is None:
+                c.E("SCHEMA", f"{loc}: {col} {r[col]!r} не число")
+        for col in ("unknowns", "k", "n"):
+            if r[col] and (_i(r[col]) is None or _i(r[col]) < 0):
+                c.E("SCHEMA", f"{loc}: {col} {r[col]!r} — нужно целое ≥ 0")
         try:
             n = L.gate_num(r["gate"])
         except ValueError as e:
@@ -349,10 +360,10 @@ def check_state(c: Ctx):
         if card is None:
             c.E("CARD", f"{i['id']}: нет {rel}/00_CARD.md")
             continue
-        if st.state == "killed":
-            continue
         for e in card.errors:
             c.E("CARD", f"{i['id']} 00_CARD.md: {e}")
+        if st.state == "killed":       # закрытую сверяем только по разбору карточки: счёт и файлы правят после решения (V3)
+            continue
         if any(i[x] for x in ("score_lo", "score_hi", "unknowns", "knockout")):
             diff = []
             for col, val in (("score_lo", card.score_lo), ("score_hi", card.score_hi)):
@@ -400,6 +411,11 @@ def check_state(c: Ctx):
                 due = (dt.date.fromisoformat(st.since) + dt.timedelta(days=int(tb))).isoformat()
                 if due < c.today:
                     c.W("TIMEBOX", f"{i['id']}: G{w} идёт с {st.since}, срок {tb} дн. истёк {due} — решение или Inconclusive")
+        if st.state == "hold":         # пауза при нокауте, для которого GATES.yaml велит только Kill (on_fail, V19)
+            only_kill = [k for k in L.KO_KEYS if card.knockouts.get(k, "").upper() == "FAIL"
+                         and "Hold" not in g["knockouts"][k]["on_fail"]]
+            if only_kill:
+                c.E("KNOCKOUT", f"{i['id']}: на паузе, а {', '.join(only_kill)} = FAIL — по on_fail в GATES.yaml это Kill, не Hold")
         if st.state == "hold" and st.hold_review_by and st.hold_review_by < c.today:
             c.E("HOLD_OVERDUE", f"{i['id']}: пауза до {st.hold_review_by} истекла — Resume, Hold с новой датой или Kill")
 

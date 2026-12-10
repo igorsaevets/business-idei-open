@@ -4,6 +4,7 @@
 Счёт берётся из таблиц нокаутов и рубрики в 00_CARD.md идеи и записывается в IDEAS.csv
 (score_lo, score_hi, unknowns, knockout); виды пересобираются. «?» в рубрике = нет данных:
 score_lo считает «?» как 0, score_hi — как 10, поэтому счёт — диапазон, а не выдуманное число.
+Ошибка хотя бы в одной выбранной карточке — ERR, REFUSED, код 1, реестр не меняется (ADR-054).
 
 Usage:
   python 07_SYSTEM/scripts/score.py --idea IDEA-005          # пересчитать одну идею
@@ -61,26 +62,30 @@ def main(argv=None) -> int:
             repo = L.Repo(root)
             states = repo.states()
             targets = [repo.idea(a.idea)] if a.idea else [i for i in repo.ideas if states[i["id"]].state != "killed"]
-            bad = 0
-            for idea in targets:
+            problems: list[str] = []
+            cards = []
+            for idea in targets:           # сначала все карточки, запись — только если ошибок нет нигде (V18)
                 card = L.read_card(root, repo.gates, idea)
                 if card is None:
-                    print(f"ERR: {idea['id']}: нет 00_CARD.md")
-                    bad += 1
+                    problems.append(f"{idea['id']}: нет 00_CARD.md")
                     continue
                 print(f"{idea['id']} {idea['title']}")
                 print("\n".join(breakdown(card, repo.gates)))
-                for e in card.errors:
-                    print(f"  ERR: {e}")
-                bad += bool(card.errors)
+                problems += [f"{idea['id']} 00_CARD.md: {e}" for e in card.errors]
+                cards.append((idea, card))
+            if problems:
+                for p in problems:
+                    print(f"ERR: {p}")
+                print("REFUSED: в карточках ошибки — реестр, журнал и виды не изменены")
+                return 1
+            for idea, card in cards:
                 L.apply_card(idea, card)
             repo.save()
     except L.RegistryError as e:
         print(f"ERR: {e}")
         return 2
     import validate  # noqa: E402
-    rc = validate.report(validate.run_checks(root, a.today), quiet=True)
-    return 1 if bad else rc
+    return validate.report(validate.run_checks(root, a.today), quiet=True)
 
 
 if __name__ == "__main__":

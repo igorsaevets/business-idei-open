@@ -6,14 +6,14 @@
 в копии скриптов во временной папке и запускает selftest.py. Если самотест всё ещё зелёный, проверка
 ничем не защищена: её можно сломать, и никто не заметит. Репозиторий не меняется.
 
-Что считается проверкой: gate.py / new_idea.py — `problems.append(...)` и `problems += ...`;
-validate.py — `c.E(...)`; ideas_lib.py — `st.errors.append(...)`.
+Что считается проверкой: gate.py / new_idea.py / score.py / ideas_lib.py — `problems.append(...)` и
+`problems += ...`; validate.py — `c.E(...)`; ideas_lib.py — ещё `st.errors.append(...)`.
 
 Usage:
-  python 07_SYSTEM/scripts/mutation_check.py              # около 10–15 минут при 264 тестах; VERDICT: OK / FAIL
+  python 07_SYSTEM/scripts/mutation_check.py              # 15–35 минут (~300 тестов, ~200 мест); VERDICT: OK / FAIL
   python 07_SYSTEM/scripts/mutation_check.py --workers 4
 
-Запускать после правок gate.py, validate.py, ideas_lib.py, new_idea.py или selftest.py (ADR-011).
+Запускать после правок gate.py, validate.py, ideas_lib.py, new_idea.py, score.py или selftest.py (ADR-011, ADR-054).
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ REDUNDANT = (
     ("new_idea.py", "уже есть (сбой прошлого запуска"),  # следующий номер пропускает занятые папки; ручной --id ловит «занят»
 )
 NEEDED = ["00_META/GATES.yaml", "01_BACKLOG/SCORING_MODEL.md", "02_IDEAS/_TEMPLATE", "07_SYSTEM/scripts"]
-TARGETS = ("gate.py", "validate.py", "ideas_lib.py", "new_idea.py")
+TARGETS = ("gate.py", "validate.py", "ideas_lib.py", "new_idea.py", "score.py")
 SCRIPTS = "07_SYSTEM/scripts"
 
 

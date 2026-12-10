@@ -399,15 +399,31 @@ def parse_kv(text: str) -> dict[str, str]:
 
 
 def num_value(s: str) -> float | None:
-    """Число из значения ключа: первое слово без `$` и `,` («$1,300 за дверь» → 1300); не число или ≤ 0 — None."""
+    """Число из значения ключа гипотезы: первое слово без `$` и `,`, дальше — только единица без цифр
+    («$1,300 за дверь» → 1300). «2 doors x $650» → None: какое из чисел цена, скрипт не угадывает (V5). ≤ 0 — None."""
     words = (s or "").split()
-    if not words:
+    if not words or any(ch.isdigit() for ch in "".join(words[1:])):
         return None
+    return num_cell(words[0])
+
+
+def num_cell(s: str) -> float | None:
+    """Число ячейки таблицы: всё значение — одно число (`$` и `,` можно); «2 doors x $650», «~100» → None (V5)."""
     try:
-        x = float(words[0].replace("$", "").replace(",", ""))
+        x = float((s or "").strip().replace("$", "").replace(",", ""))
     except ValueError:
         return None
     return x if math.isfinite(x) and x > 0 else None
+
+
+LEGAL_WORDS = {"llc", "inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited",
+               "lp", "llp", "plc", "pc", "pllc", "the"}
+
+
+def name_key(s: str) -> str:
+    """Ключ названия покупателя или исполнителя: регистр, знаки и форма собственности не различают
+    («ACME Hotels, Inc.» = «acme hotels»). Сеть под разными названиями точек — одно имя пишет человек (07_EVIDENCE/README.md)."""
+    return " ".join(w for w in re.findall(r"\w+", (s or "").casefold()) if w not in LEGAL_WORDS)
 
 
 def experiment_budget_max(gates: dict) -> float | None:
@@ -440,16 +456,19 @@ def pct(x: float) -> str:
 def hypothesis_numbers(root: Path, gates: dict, idea: dict) -> dict[str, float]:
     """Числа гипотезы XYZ из 01_HYPOTHESIS.md: ПОСЛЕДНЕЕ заполненное значение каждого ключа.
 
-    Не parse_kv: та берёт первое значение, а первое — заглушка «?» из шаблона; новая ревизия пишет числа ниже."""
+    Не parse_kv: та берёт первое значение, а первое — заглушка «?» из шаблона; новая ревизия пишет числа ниже.
+    Последнее заполненное значение не число («2 doors x $650») — ключа нет, а не прежнее число молча (V5)."""
     p = idea_folder(root, gates, idea) / HYP_FILE
     out: dict[str, float] = {}
     if not p.is_file():
         return out
     for line in p.read_text(encoding="utf-8").splitlines():
         m = KV_RE.match(line)
-        if m and m.group(1) in HYP_KEYS:
+        if m and m.group(1) in HYP_KEYS and m.group(2).strip().lower() not in PLACEHOLDERS:
             x = num_value(m.group(2))
-            if x is not None:
+            if x is None:
+                out.pop(m.group(1), None)
+            else:
                 out[m.group(1)] = x
     return out
 
@@ -494,6 +513,10 @@ def table_problems(root: Path, gates: dict, idea: dict, rt: dict, k: int | None,
     cols = [str(c) for c in spec["columns"]]
     problems: list[str] = []
     csvs = [p for p in evidence if p.lower().endswith(".csv")]
+    if len(csvs) > 1:
+        problems.append(f"маршрут {rt['id']}: среди доказательств {len(csvs)} таблицы .csv ({', '.join(csvs)}) — "
+                        "считается одна: сведите покупки в один файл (V5)")
+        return problems
     path = Path(root) / csvs[0] if csvs else None
     if path is None or not path.is_file():
         problems.append(f"маршрут {rt['id']}: среди доказательств нет таблицы .csv с колонками {','.join(cols)} (07_EVIDENCE/README.md)")
@@ -509,10 +532,11 @@ def table_problems(root: Path, gates: dict, idea: dict, rt: dict, k: int | None,
     yes = {str(x).strip().lower() for x in spec["yes"]}
     counted: list[dict] = []
     skipped: Counter = Counter()
-    for raw in rows[1:]:
+    seen: dict[tuple, dict] = {}       # ключ покупки → первая строка: пять копий одной покупки — одна покупка (V5)
+    for line, raw in enumerate(rows[1:], start=2):
         if not any(c.strip() for c in raw):
             continue
-        r = dict(zip(cols, (c.strip() for c in raw)))
+        r = dict(zip(cols, (c.strip() for c in raw)), _line=line)
         if len(raw) != len(cols):
             skipped["не та длина строки"] += 1
         elif r["in_segment"].lower() not in yes:
@@ -523,21 +547,36 @@ def table_problems(root: Path, gates: dict, idea: dict, rt: dict, k: int | None,
             skipped[f"вне окна {spec['window_months']} мес. до решения"] += 1
         elif any(not r[c] for c in spec.get("required", [])):
             skipped["пусто в " + "/".join(spec["required"])] += 1
-        elif num_value(r["price_usd"]) is None:
-            skipped["цена не число > 0"] += 1
+        elif num_cell(r["price_usd"]) is None:
+            skipped["цена не одно число > 0"] += 1
+        elif r["offers"] and not (re.fullmatch(r"[0-9]+", r["offers"]) and int(r["offers"]) >= 1):
+            skipped["заявок не целое число ≥ 1"] += 1
         else:
-            counted.append(r)
+            key = (r["date"], name_key(r["buyer"]), name_key(r["vendor"]), num_cell(r["price_usd"]))
+            first = seen.setdefault(key, r)
+            if first is r:
+                counted.append(r)
+                continue
+            skipped["повтор покупки (та же дата, покупатель, исполнитель, цена)"] += 1
+            if first["offers"] and r["offers"] and int(first["offers"]) != int(r["offers"]):
+                problems.append(f"{csvs[0]}: строки {first['_line']} и {line} — одна покупка, а заявок {first['offers']} и "
+                                f"{r['offers']}: сверьте с первоисточником")
+    buyers = {name_key(r["buyer"]) for r in counted} - {""}
     if k != len(counted):
         why = "; ".join(f"{w}: {c}" for w, c in sorted(skipped.items())) or "все строки засчитаны"
-        problems.append(f"k = {'—' if k is None else k}, а по таблице {csvs[0]} засчитано {len(counted)} (не засчитано — {why})")
+        problems.append(f"k = {'—' if k is None else k}, а по таблице {csvs[0]} засчитано {len(counted)} покупок у "
+                        f"{len(buyers)} разных покупателей (не засчитано — {why})")
+    if "buyers_min" in spec and len(buyers) < int(spec["buyers_min"]):
+        problems.append(f"разных покупателей {len(buyers)} < {spec['buyers_min']}: одно название в разном написании "
+                        "и строки без покупателя новых покупателей не дают")
     target = hypothesis_numbers(root, gates, idea).get(spec["price_min_key"])
     if target is None:
         problems.append(f"в {HYP_FILE} нет {spec['price_min_key']}: медиану цены публичных покупок не с чем сравнить")
     elif counted:
-        med = statistics.median(num_value(r["price_usd"]) for r in counted)
+        med = statistics.median(num_cell(r["price_usd"]) for r in counted)
         if med < target:
             problems.append(f"медиана цены {med:g} < {spec['price_min_key']} {target:g}: сегмент платит меньше нашей цены")
-    known = [x for x in (num_value(r["offers"]) for r in counted) if x is not None]
+    known = [int(r["offers"]) for r in counted if r["offers"]]
     if len(known) < int(spec["offers_known_min"]):
         problems.append(f"число заявок известно у {len(known)} засчитанных покупок < {spec['offers_known_min']}: конкуренцию не оценить")
     elif statistics.median(known) > float(spec["offers_median_max"]):

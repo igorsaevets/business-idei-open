@@ -3,8 +3,10 @@
 
 Решение принимается по гейту, над которым идея работает сейчас (пройденный + 1); правила — 00_META/GATES.yaml.
 Перед записью скрипт перечитывает карточку (score.py), проверяет нокауты, маршрут и порог, файлы, WIP и того,
-кто решает. Не прошло — печатает причины и REFUSED, ничего не пишет. Прошло — дописывает GATE_LOG.csv,
-обновляет IDEAS.csv, после Go создаёт файлы следующего гейта и пересобирает виды.
+кто решает. Ошибки карточки и нокаут FAIL (исход — только из on_fail нокаута) проверяются при любом исходе.
+Не прошло — печатает причины и REFUSED; реестр, журнал и виды не меняются. Одно исключение: отказ в Kill или
+Pivot с G3 без урока создаёт шаблон DECISION.md, чтобы было что заполнить (не при --dry-run). Прошло — дописывает
+GATE_LOG.csv, обновляет IDEAS.csv, после Go создаёт файлы следующего гейта и пересобирает виды.
 
 Usage:
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Go --route screen --reviewer agent:claude \
@@ -76,8 +78,13 @@ def check(repo: L.Repo, idea: dict, st: L.IdeaState, a, problems: list[str]) -> 
         problems.append("нет 00_CARD.md")
     else:
         L.apply_card(idea, card)
-        if out == "Go" and card.errors:
-            problems += [f"00_CARD.md: {e}" for e in card.errors]
+        problems += [f"00_CARD.md: {e}" for e in card.errors]     # при любом исходе: числа карточки уходят в строку журнала (V3)
+        fails = [k for k in L.KO_KEYS if card.knockouts.get(k, "").upper() == "FAIL"]
+        if out != "Go" and fails:      # Go при FAIL отклоняет knockout_allowed ниже
+            ok = set.intersection(*(set(g["knockouts"][k]["on_fail"]) for k in fails))
+            if out not in ok:
+                problems.append(f"нокаут {', '.join(fails)} = FAIL: по on_fail в GATES.yaml допустимо только "
+                                f"{' / '.join(sorted(ok)) or 'исправить карточку'} (V19); иной исход — после пересмотра нокаута в карточке")
     if out == "Go" and card is not None:
         if idea["type"] == "black":
             problems.append("black-идею не продвигают — только Kill с причиной")

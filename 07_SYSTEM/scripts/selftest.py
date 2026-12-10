@@ -32,6 +32,7 @@ import copy
 import csv
 import io
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -507,6 +508,18 @@ def run_defects(root: Path, b: Builder):
          lambda: append(root, LOG_CSV, **dict(go_row(desk[1], 2), outcome="Pivot", rollback_to="G9", note="x")))
     case("запись журнала с чужой ревизией гипотезы", {"REV"}, [LOG_CSV],
          lambda: append(root, LOG_CSV, **dict(go_row(desk[0], 2), outcome="Inconclusive", rev="2", note="мало данных")))
+    nan_idea, k2, h1 = inbox_scored[2], P["kill_g2"][0], P["hold_g1"][0]       # ADR-054
+    case("NaN в счёте реестра (V6)", {"SCHEMA", "SCORE"}, [IDEAS_CSV],
+         lambda: edit(root, IDEAS_CSV, lambda r: r["id"] == nan_idea, score_hi="nan"))
+    case("inf в счёте строки Go (V6)", {"SCHEMA", "THRESHOLD"}, [LOG_CSV],
+         lambda: edit(root, LOG_CSV, go_of(desk[4], "G1"), score_hi="inf"))
+    case("k не целое в строке Kill", {"SCHEMA"}, [LOG_CSV],
+         lambda: edit(root, LOG_CSV, lambda r: r["id"] == k2 and r["outcome"] == "Kill", k="2.5"))
+    case("карточка закрытой идеи не разбирается (V3)", {"CARD"}, [f"{folder(k2)}/00_CARD.md"],
+         lambda: set_card(root, g, b.idea_by_id[k2], vals=dict(GOOD, value="11")))
+    case("пауза при K1 = FAIL: по on_fail только Kill (V19)", {"KNOCKOUT"}, [IDEAS_CSV, f"{folder(h1)}/00_CARD.md"],
+         lambda: (set_card(root, g, b.idea_by_id[h1], ko={"K1": "FAIL"}),
+                  edit(root, IDEAS_CSV, lambda r: r["id"] == h1, knockout="FAIL")))
 
     for name, expect, rels, act, views, today in cases:
         with mutate(root, rels):
@@ -573,6 +586,11 @@ def run_writers(base: Path):
     check("score: диапазон 50–70, «?» = 1, нокауты PASS",
           (a["score_lo"], a["score_hi"], a["unknowns"], a["knockout"]) == ("50", "70", "1", "PASS"),
           str((a["score_lo"], a["score_hi"], a["unknowns"], a["knockout"])))
+    m = re.search(r"Счёт (\d+(?:\.\d+)?)–(\d+(?:\.\d+)?), «\?» = (\d+)",
+                  (root / "01_BACKLOG/SCORING_MODEL.md").read_text(encoding="utf-8"))
+    check("SCORING_MODEL.md: пример посчитан по нынешним весам GATES.yaml (V13)",
+          m is not None and m.groups() == (a["score_lo"], a["score_hi"], a["unknowns"]),
+          m.group(0) if m else "в документе нет строки «Счёт A–B, «?» = N»")
     ev = f"02_IDEAS/IDEA-005-pet-sitting-austin/00_CARD.md"
     rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "screen",
                            "--reviewer", "agent:selftest", "--evidence", ev, "--date", "2026-10-31"])
@@ -654,6 +672,7 @@ def run_policy(root: Path):
     bad("criteria_min с ключом не из рубрики", lambda g: rt(g, 2, "desk").update(criteria_min={"moat": 4}))
     bad("criteria_min 11 при шкале 0–10", lambda g: rt(g, 2, "desk").update(criteria_min={"edge": 11}))
     bad("таблица без колонки in_segment", lambda g: tb(g)["columns"].remove("in_segment"))
+    bad("table.buyers_min 0 (нужно целое ≥ 1)", lambda g: tb(g).update(buyers_min=0))
     bad("table.required не из колонок", lambda g: tb(g)["required"].append("invoice"))
     bad("table.window_months 0", lambda g: tb(g).update(window_months=0))
     bad("table.price_min_key не из чисел гипотезы", lambda g: tb(g).update(price_min_key="price"))
@@ -729,13 +748,15 @@ def run_refusals(base: Path):
     DISC = "03_CUSTOMER_DISCOVERY.md"
     OWN = ["--note", "владелец 2026-10-06: «да, идём дальше»"]
 
-    def refused(name, fn, *argv):
-        """Отказать должна предварительная проверка (с понятной причиной и до записи), а не откат после записи."""
+    def refused(name, fn, *argv, why=None):
+        """Отказать должна предварительная проверка (с понятной причиной и до записи), а не откат после записи.
+        why — слова из причины: отказ должен быть именно этим отказом, а не другим (E-886)."""
         before = state()
         rc = w(fn, *argv)
-        check(f"отказ: {name}", rc == 2 and state() == before and NET not in said[0],
+        check(f"отказ: {name}", rc == 2 and state() == before and NET not in said[0] and (why is None or why in said[0]),
               f"rc={rc}, реестр {'не тронут' if state() == before else 'ИЗМЕНЁН'}"
-              + (", сработал только откат после записи" if NET in said[0] else ""))
+              + (", сработал только откат после записи" if NET in said[0] else "")
+              + (f", в причине нет «{why}»" if why and why not in said[0] else ""))
 
     def ok(name, fn, *argv):
         rc = w(fn, *argv)
@@ -777,6 +798,8 @@ def run_refusals(base: Path):
     refused("G1 Go при оптимистичном счёте 10 < 60", gate.main, *go1())
     card(a, ko={"K4": "FAIL"})
     refused("G1 Go при нокауте FAIL", gate.main, *go1())
+    refused("Hold при K4 = FAIL: по on_fail только Kill (V19)", gate.main,
+            *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-11-20", f=None), why="on_fail")
     card(a)
     refused("Go без маршрута", gate.main, *ga(a, "Go"))
     refused("Go с маршрутом чужого гейта", gate.main, *ga(a, "Go", "--route", "desk"))
@@ -796,10 +819,19 @@ def run_refusals(base: Path):
     refused("Pivot с несуществующим гейтом отката", gate.main, *ga(a, "Pivot", "--note", "x", "--rollback-to", "G9"))
     card(a, vals=dict(GOOD, value="11"))
     refused("Go при ошибке в карточке (балл 11)", gate.main, *go1())
+    refused("Hold при ошибке в карточке (балл 11): её числа уходят в строку журнала (V3)", gate.main,
+            *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-11-20", f=None), why="00_CARD.md: value")
+    before = state()
+    rc = w(score.main, "--idea", a["id"])
+    check("score.py при ошибке карточки: код 1, REFUSED, реестр не тронут (V18)",
+          rc == 1 and "REFUSED" in said[0] and state() == before, f"rc={rc}, реестр {'не тронут' if state() == before else 'ИЗМЕНЁН'}")
     card(a)
     cp = L.idea_folder(root, g, a) / "00_CARD.md"
     kept = cp.read_bytes()
     cp.unlink()
+    before = state()
+    rc = w(score.main, "--idea", a["id"])
+    check("score.py без 00_CARD.md: код 1, REFUSED, реестр не тронут", rc == 1 and "REFUSED" in said[0] and state() == before, f"rc={rc}")
     refused("Go без карточки 00_CARD.md", gate.main, *go1("--evidence", "01_BACKLOG/IDEAS.csv", f=None))
     cp.write_bytes(kept)
     refused("решение по неизвестной идее", gate.main, "--idea", "IDEA-900", "--outcome", "Kill", "--reviewer", "agent:selftest", "--note", "x")
@@ -813,6 +845,10 @@ def run_refusals(base: Path):
     refused("Hold с датой пересмотра, которая уже прошла", gate.main, *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-10-20", f=None))
     ok("Hold агентом", gate.main, *ga(a, "Hold", "--note", "ждём ответ", "--review-by", "2026-11-20", f=None))
     refused("Go во время паузы", gate.main, *go1(date="2026-10-03"))
+    card(a, ko={"K2": "FAIL"})
+    refused("Resume при K2 = FAIL: по on_fail только Kill / Hold (V19)", gate.main, *ga(a, "Resume", f=None, date="2026-10-03"),
+            why="on_fail")
+    card(a)
     ok("Resume", gate.main, *ga(a, "Resume", f=None, date="2026-10-03"))
     ok("G1 Go", gate.main, *go1(date="2026-10-04"))
     go2 = lambda: ga(a, "Go", "--route", "desk", date="2026-10-05", f="02_MARKET_RESEARCH.md")
@@ -879,6 +915,30 @@ def run_refusals(base: Path):
     refused("G3 public_purchases: заявок известно у 2 покупок < 3", gate.main, *pp(5))
     write_pp(pp_path, [r[:5] + [o] + r[6:] for r, o in zip(PP_GOOD, ["4", "4", "5", "", ""])])
     refused("G3 public_purchases: медиана заявок 4 > 3", gate.main, *pp(5))
+    write_pp(pp_path, PP_GOOD[:4] + [PP_GOOD[4][:4] + ["2 doors x $650"] + PP_GOOD[4][5:]])      # ADR-054, V5
+    refused("G3 public_purchases: цена «2 doors x $650» не засчитана — не одно число", gate.main, *pp(5),
+            why="цена не одно число")
+    write_pp(pp_path, [PP_GOOD[0]] * 5)
+    refused("G3 public_purchases: пять копий одной покупки — одна покупка", gate.main, *pp(5), why="повтор покупки")
+    write_pp(pp_path, PP_GOOD + [PP_GOOD[0][:5] + ["4"] + PP_GOOD[0][6:]])
+    refused("G3 public_purchases: одна покупка дважды с разным числом заявок — сверить с первоисточником", gate.main,
+            *pp(5), why="одна покупка, а заявок")
+    write_pp(pp_path, PP_GOOD)
+    pp2 = "07_EVIDENCE/2026-10-05-public-purchases-2.csv"
+    write_pp(L.idea_folder(root, g, a) / pp2, PP_GOOD)
+    refused("G3 public_purchases: две таблицы .csv в доказательствах — считается одна", gate.main, *pp(5),
+            "--evidence", f"02_IDEAS/{a['id']}-{a['slug']}/{pp2}", why="таблицы .csv")
+    hyp(a, target_price_usd="2 doors x $650")
+    refused("G3 public_purchases: target_price_usd «2 doors x $650» — не число, планки нет", gate.main, *pp(5),
+            why="нет target_price_usd")
+    hyp(a, target_price_usd=100)
+    pp_tb = lambda gg: next(r for r in gg["gates"]["G3"]["routes"] if r["id"] == "public_purchases")["table"]
+    chain = ["Acme Hotels LLC", "ACME HOTELS, INC.", "acme hotels", "The Acme Hotels", "Acme  Hotels"]
+    write_pp(pp_path, [r[:1] + [b] + r[2:] for r, b in zip(PP_GOOD, chain)])
+    write_gates(root, lambda gg: (pp_tb(gg).update(buyers_min=2), gg)[1])
+    refused("G3 public_purchases: одна сеть под пятью написаниями — один покупатель < buyers_min 2", gate.main, *pp(5),
+            why="разных покупателей 1")
+    write_gates(root, lambda gg: (pp_tb(gg).pop("buyers_min"), gg)[1])
     refused("G3 Pivot агентом (решает владелец)", gate.main, *g3("Pivot", "--note", "другой сегмент"))
     refused("G3 Kill без урока в DECISION.md", gate.main, *g3("Kill", *OWN, reviewer="owner"))
     check("после отказа в Kill на G3 создан шаблон DECISION.md", (L.idea_folder(root, g, a) / "DECISION.md").exists())
@@ -922,7 +982,10 @@ def run_refusals(base: Path):
     b3 = lambda **kw: ga(b0, "Go", "--route", "interviews", "--k", "9", "--n", "10", date="2026-10-10", f=DISC, **kw)
     refused("G3 Go при занятом WIP validation (1/1)", gate.main, *b3(reviewer="owner"), *OWN)
 
-    ok("Hold идеи из desk", gate.main, *ga(bs[1], "Hold", "--note", "пауза", "--review-by", "2026-11-20", f=None, date="2026-10-10"))
+    card(bs[1], ko={"K2": "FAIL"})
+    ok("Hold идеи из desk при K2 = FAIL: on_fail допускает Hold", gate.main,
+       *ga(bs[1], "Hold", "--note", "пауза", "--review-by", "2026-11-20", f=None, date="2026-10-10"))
+    card(bs[1])
     ok("G1 Go в освободившееся место", gate.main, *ga(c, "Go", "--route", "screen", date="2026-10-10"))
     d = new("delta")
     card(d)
