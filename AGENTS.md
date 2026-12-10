@@ -16,8 +16,9 @@
 1. Обнови `MEMORY.md` — что сделал, что узнал, что дальше (≤200 строк, ≤25KB).
 2. Если принял решение — добавь ADR в `00_META/DECISIONS.md` (шаблон ниже).
 3. Если нашел риск — добавь в `00_META/RISK_REGISTER.md`.
-4. Если работал с идеей — содержание в её файлах; счёт — `score.py`, решение по гейту — `gate.py`. Руками `01_BACKLOG/IDEAS.csv`, `GATE_LOG.csv`, `IDEAS.md`, `PIPELINE.md` не правим.
-5. `python 07_SYSTEM/scripts/validate.py` → `VERDICT: OK`, затем коммит (откат — git, ADR-007; `backup/` — только для файлов вне git).
+4. Если работал с идеей — содержание в её файлах; счёт — `score.py`, решение по гейту — `gate.py`. Руками `01_BACKLOG/IDEAS.csv`, `GATE_LOG.csv`, `COST_LOG.csv`, `IDEAS.md`, `PIPELINE.md` не правим.
+5. Строка учёта затрат (ADR-057): `python 07_SYSTEM/scripts/cost_log.py add --prompt <номер> --ideas <SYSTEM или IDEA-NNN;…> --tokens <рост контекста по context_meter.py> --usd <платные вызовы> --note '<откуда числа>'`.
+6. `python 07_SYSTEM/scripts/validate.py` → `VERDICT: OK`, затем коммит (откат — git, ADR-007; `backup/` — только для файлов вне git).
 
 ## 4. Золотые правила (нарушение = факап на 10 итераций)
 - **Сначала подумай → потом ищи в вебе → потом верифицируй первоисточником.** Не выдумывай цифры рынка. `web_search` → `web_fetch` оригинала. Для науки — `consensus` + `scholar-gateway`.
@@ -88,4 +89,4 @@ ADR **immutable** — не редактируем, а создаем новый 
 - Решения о стратегии — сильнейшей моделью; дешёвые модели — для поиска фактов.
 
 ---
-*Версия: 1.2 | 2026-11-02 (ADR-009; v1.1 — аудит, v1.0 — 2026-10-28) | Основано на: NASA NPR 7120.5, AWS ADR, Cursor Rules, OpenCode AGENTS*
+*Версия: 1.3 | 2026-12-10 (ADR-057: строка учёта затрат; v1.2 — ADR-009, v1.1 — аудит, v1.0 — 2026-10-28) | Основано на: NASA NPR 7120.5, AWS ADR, Cursor Rules, OpenCode AGENTS*

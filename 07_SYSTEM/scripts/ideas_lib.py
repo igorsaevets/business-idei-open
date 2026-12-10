@@ -18,6 +18,7 @@ import math
 import os
 import re
 import statistics
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -1006,9 +1007,12 @@ def inputs_manifest(root: Path, rels: list[str]) -> tuple[bytes, dict[str, bytes
     for rel in rels:
         if not safe_rel(rel):
             raise RegistryError(f"вход решения {rel!r}: нужен путь от корня проекта через «/», без «..» и букв дисков")
-        p = (rootr / rel).resolve()
-        if p.is_relative_to(rootr) and p.is_file():
-            files[rel] = p.read_bytes()
+        try:
+            p = (rootr / rel).resolve()
+            if p.is_relative_to(rootr) and p.is_file():
+                files[rel] = p.read_bytes()
+        except OSError as e:                # занят, нет прав: отказ с причиной, а не трейсбек (ADR-057)
+            raise RegistryError(f"вход решения {rel}: не читается — {type(e).__name__}: {e.strerror or e}") from e
     total = sum(len(b) for b in files.values())
     if total > INPUTS_MAX_BYTES:
         raise RegistryError(f"входы решения — {total:,} байт > {INPUTS_MAX_BYTES:,}: доказательство — сводка, а не выгрузка")
@@ -1093,3 +1097,108 @@ def inputs_problems(root: Path, sha: str, must: list[str], may: list[str] = ()) 
     problems += [f"{rel}: лишний файл в копии входов {folder.name} — не вход этой строки" for rel in sorted(listed)
                  if rel not in must and rel not in may]
     return problems
+
+
+def inputs_paths(root: Path, sha: str) -> list[str]:
+    """Пути копии входов от корня проекта: MANIFEST и файлы из него — для git check-ignore (E-895, ADR-057)."""
+    base = f"{INPUTS_REL}/{sha[:16]}"
+    man = inputs_folder(root, sha) / INPUTS_MANIFEST
+    entries = read_manifest(man.read_bytes()) if man.is_file() else None
+    return [f"{base}/{INPUTS_MANIFEST}", *(f"{base}/{rel}" for _, rel in entries or [])]
+
+
+def inputs_disk_problems(root: Path, shas: set[str]) -> list[str]:
+    """Папка копий на диске (ADR-057): запись без строки журнала (остаток сбоя или подкладка) и файл сверх MANIFEST своей
+    папки. Целостность самих копий проверяет inputs_problems."""
+    base = Path(root) / INPUTS_REL
+    names = {s[:16] for s in shas}
+    problems = []
+    for d in (sorted(base.iterdir()) if base.is_dir() else []):
+        if d.name not in names:
+            problems.append(f"{INPUTS_REL}/{d.name}: {'папка' if d.is_dir() else 'файл'} без строки журнала — остаток "
+                            "сбоя или подкладка; удалить после проверки")
+            continue
+        man = d / INPUTS_MANIFEST
+        entries = read_manifest(man.read_bytes()) if man.is_file() else None
+        if entries is None:
+            continue                        # о поломке MANIFEST говорит inputs_problems
+        listed = {INPUTS_MANIFEST, *(rel for _, rel in entries)}
+        problems += [f"{INPUTS_REL}/{d.name}/{p.relative_to(d).as_posix()}: файл на диске сверх MANIFEST — не вход решения"
+                     for p in sorted(d.rglob("*")) if p.is_file() and p.relative_to(d).as_posix() not in listed]
+    return problems
+
+
+# ---------------------------------------------------------------- журналы только дописываются (ADR-057)
+def csv_rows(data: bytes | None) -> list[dict] | None:
+    """Строки CSV как есть, без strip (сравнение версий); None — файла нет в этой версии."""
+    if data is None:
+        return None
+    return [dict(r) for r in csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace")))]
+
+
+def appended(prev: list[dict], rows: list[dict]) -> bool:
+    """rows продолжает prev: старые строки те же по колонкам prev, а новые колонки у них пусты (журнал v2, ADR-055)."""
+    if len(rows) < len(prev):
+        return False
+    return all(all(b.get(k) == v for k, v in a.items()) and not any(b.get(k) for k in b.keys() - a.keys())
+               for a, b in zip(prev, rows))
+
+
+def first_change(prev: list[dict], rows: list[dict]) -> tuple[int, list[str]]:
+    """(номер первой записи prev, которой в rows нет такой, как была; изменённые колонки — пусто, если записи нет)."""
+    for i, a in enumerate(prev):
+        if i >= len(rows):
+            return i, []
+        b = rows[i]
+        cols = {str(k) for k, v in a.items() if b.get(k) != v} | {str(k) for k in b.keys() - a.keys() if b.get(k)}
+        if cols:
+            return i, sorted(cols)
+    return len(prev), []
+
+
+def append_walk(versions: list[tuple[str, list[dict] | None]]) -> tuple[list[tuple[str, dict]], tuple | None]:
+    """Версии журнала от старой к новой: [(метка, строки или None — файла нет)]. Принята версия, которая дописывает
+    последнюю принятую (appended); правка, позже возвращённая, не в счёт. Возвращает (added, broken): added —
+    [(метка версии, которая строку дописала, строка)]; broken — None, если последняя версия принята, иначе (метка
+    последней принятой, метка первой непринятой после неё, номер записи, изменённые колонки)."""
+    acc: list[dict] = []
+    acc_label, added, bad = "", [], None
+    for label, rows in versions:
+        rows = rows or []
+        if appended(acc, rows):
+            added += [(label, r) for r in rows[len(acc):]]
+            acc, acc_label, bad = rows, label, None
+        elif bad is None:
+            bad = (label, rows)
+    if bad is None:
+        return added, None
+    i, cols = first_change(acc, bad[1])
+    return added, (acc_label, bad[0], i, cols)
+
+
+def git_versions(root: Path, rel: str) -> list[tuple[str, bytes | None]] | None:
+    """Версии файла по первым родителям HEAD, от старой к новой: [(коммит, байты или None — файла нет)]; [] — файла нет
+    в истории; None — git не отработал (нет git, нет коммитов). Два процесса git: log и cat-file --batch."""
+    def run(args, data=None):
+        return subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, timeout=120)
+    try:
+        log = run(["log", "--first-parent", "--reverse", "--format=%H", "HEAD", "--", rel])
+        if log.returncode != 0:
+            return None
+        shas = log.stdout.decode("ascii", "replace").split()
+        if not shas:
+            return []
+        out = run(["cat-file", "--batch"], "".join(f"{s}:{rel}\n" for s in shas).encode("utf-8")).stdout
+        res, i = [], 0
+        for s in shas:
+            j = out.index(b"\n", i)
+            head, i = out[i:j].decode("utf-8", "replace").split(), j + 1
+            if head[-1] == "missing":
+                res.append((s, None))
+                continue
+            size = int(head[2])
+            res.append((s, out[i:i + size]))
+            i += size + 1
+        return res
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None

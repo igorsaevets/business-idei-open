@@ -34,7 +34,7 @@ REDUNDANT = (
     ("new_idea.py", "уже есть (сбой прошлого запуска"),  # следующий номер пропускает занятые папки; ручной --id ловит «занят»
 )
 NEEDED = ["00_META/GATES.yaml", "01_BACKLOG/SCORING_MODEL.md", "02_IDEAS/_TEMPLATE", "07_SYSTEM/scripts"]
-TARGETS = ("gate.py", "validate.py", "ideas_lib.py", "new_idea.py", "score.py")
+TARGETS = ("gate.py", "validate.py", "ideas_lib.py", "new_idea.py", "score.py", "cost_log.py")
 SCRIPTS = "07_SYSTEM/scripts"
 
 

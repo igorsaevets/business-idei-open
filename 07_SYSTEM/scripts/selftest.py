@@ -50,6 +50,7 @@ import opportunity_radar as O  # noqa: E402
 import new_idea  # noqa: E402
 import score  # noqa: E402
 import gate  # noqa: E402
+import cost_log  # noqa: E402
 
 
 def gate_main(argv):
@@ -1114,6 +1115,19 @@ def run_journal_v2(base: Path):
     big.write_bytes(b"x" * (L.INPUTS_MAX_BYTES + 1))
     refused("входы решения больше предела", *go, "--p-order", "0.2", "--evidence", rel("08_BIG.md"), why="сводка, а не выгрузка")
     big.unlink()
+    real_rb = Path.read_bytes
+
+    def locked(self):                   # карточка занята другой программой: чтение входа падает (ADR-057)
+        if self.name == "00_CARD.md" and L.INPUTS_REL not in self.as_posix():
+            raise PermissionError(13, "файл занят (selftest)")
+        return real_rb(self)
+    Path.read_bytes = locked
+    try:
+        refused("вход решения не читается — отказ с причиной, а не трейсбек", *go, "--p-order", "0.2", why="не читается")
+    except OSError as e:                # старый код: трейсбек вместо отказа — FAIL, а не обрыв всего набора
+        check("журнал v2, отказ: вход решения не читается — отказ с причиной, а не трейсбек", False, f"{type(e).__name__}: {e}")
+    finally:
+        Path.read_bytes = real_rb
 
     card0 = (root / rel("00_CARD.md")).read_bytes()
     rc = w(gate.main, *go[:-1], str((root / rel("00_CARD.md")).resolve()), "--p-order", "0.2")   # путь — абсолютный
@@ -1266,6 +1280,12 @@ def run_journal_v2(base: Path):
            "карточка из копии входов", forged_edge, rels=[LOG_CSV, rel("00_CARD.md")])
     if forged:
         L.restore({}, forged[0], forged[1])
+    orphan = f"{L.INPUTS_REL}/0123456789abcdef"
+    defect("папка копии входов без строки журнала (остаток сбоя)", "INPUTS", "без строки журнала",
+           lambda: ((root / orphan).mkdir(), (root / orphan / "x.md").write_bytes(b"x")), rels=[orphan])
+    extra = f"{s1rel}/{rel('99_EXTRA.md')}"
+    defect("файл на диске в копии входов сверх MANIFEST", "INPUTS", "сверх MANIFEST",
+           lambda: (root / extra).write_bytes(b"x"), rels=[extra])
 
     p = root / LOG_CSV
     old = p.read_bytes()
@@ -1343,7 +1363,8 @@ def run_git(base: Path):
     names_rel = g["registry"]["private_names_file"]
     names = "# синтетический список\nТестимя\nZorblax\n"
     secrets = ("Тестимя", "тестимя", "Zorblax", "Quuxowner")
-    ignore = ("*.csv\n!01_BACKLOG/IDEAS.csv\n!01_BACKLOG/GATE_LOG.csv\n!02_IDEAS/*/07_EVIDENCE/*public-purchases*.csv\n"
+    ignore = ("*.csv\n!01_BACKLOG/IDEAS.csv\n!01_BACKLOG/GATE_LOG.csv\n!01_BACKLOG/DECISION_INPUTS/**\n"
+              "!02_IDEAS/*/07_EVIDENCE/*public-purchases*.csv\n"
               + "".join(f"{d}\n" for d in g["registry"]["private_dirs"]))
     (root / names_rel).parent.mkdir(parents=True, exist_ok=True)
     git = lambda *a: subprocess.run(["git", "-C", r, *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -1392,6 +1413,10 @@ def run_git(base: Path):
         reset()
 
     gcase("журнал решений скрыт .gitignore", {"GIT_IGNORED"}, lambda: hide(g["registry"]["gate_log_csv"]))
+    sha = L.Repo(root).log[-1]["inputs_sha256"]          # копия таблицы .csv из входов G1 — последняя строка MANIFEST
+    copy_rel = f"{L.INPUTS_REL}/{sha[:16]}/" + (L.inputs_folder(root, sha) / L.INPUTS_MANIFEST).read_text(
+        encoding="utf-8").splitlines()[-1].split("  ", 1)[1]
+    gcase("файл копии входов скрыт .gitignore (E-895)", {"GIT_IGNORED"}, lambda: hide(copy_rel))
     gcase("таблица-доказательство .csv скрыта .gitignore", {"GIT_IGNORED"}, lambda: hide(pp))
     gcase("git add -f файла из _derived/", {"PRIVATE_TRACKED"}, lambda: force("03_RESEARCH/CLAUDE_ARCHIVE/_derived/chat.md"))
     gcase("имя из списка (другой регистр) в отслеживаемом .md", {"PRIVATE_NAME"}, lambda: force("notes.md", "встреча: тестимя одобрил\n"))
@@ -1413,6 +1438,139 @@ def run_git(base: Path):
           lambda: (force("AUTHORS", "Synth Quuxowner\n"), force("notes.md", "Автор: Synth Quuxowner\n")))
     gcase("AUTHORS не в git — имя в README.md не прощается", {"PRIVATE_NAME"},
           lambda: (untracked("AUTHORS", "Synth Quuxowner\n"), force("README.md", "Автор: Synth Quuxowner\n")))
+
+
+def run_cost(base: Path):
+    """Учёт затрат (C19, ADR-057): cost_log.py add проверяет строку до записи, validate.py COST — каждую строку файла."""
+    root = base / "cost"
+    root.mkdir()
+    seed(root)
+    _quiet(new_idea.main, ["--root", str(root), "--today", TODAY, "--slug", "cost", "--title", "cost", "--lane", "B2B",
+                           "--source", "selftest", "--date", "2026-10-01"])
+    iid = L.Repo(root).ideas[-1]["id"]
+    p, out = root / cost_log.COST_REL, [""]
+
+    def w(cmd, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cost_log.main([cmd, "--root", str(root), "--today", TODAY, *argv])
+        out[0] = buf.getvalue()
+        return rc
+
+    def args(**kw):
+        d = {"prompt": "8", "ideas": iid, "tokens": "5000", "usd": "0", "note": "синтетика", "date": "2026-10-03", **kw}
+        return [x for k, v in d.items() for x in (f"--{k}", v)]
+
+    rc = w("add", *args(prompt="7", ideas="SYSTEM", tokens="120000", usd="0.0862", note="синтетика: панель", date="2026-10-02"))
+    check("учёт затрат: add пишет заголовок и строку", rc == 0 and p.read_text(encoding="utf-8").splitlines()
+          == ["date,prompt,ideas,tokens,usd,note", "2026-10-02,7,SYSTEM,120000,0.0862,синтетика: панель"], out[0][-200:])
+
+    def refused(name, why, **kw):
+        before = p.read_bytes()
+        rc = w("add", *args(**kw))
+        check(f"учёт затрат, отказ: {name}", rc == 2 and p.read_bytes() == before and why in out[0]
+              and "ничего не записано" in out[0], f"rc={rc}; {out[0].strip()[-200:]}")
+    refused("промпт уже записан", "уже записан", prompt="7")
+    refused("идеи нет в IDEAS.csv", "IDEA-999 нет в IDEAS.csv", ideas="IDEA-999")
+    refused("SYSTEM вместе с идеей", "без повторов", ideas=f"SYSTEM;{iid}")
+    refused("usd со знаком доллара", "без «$»", usd="$5")
+    refused("tokens не целое", "целое ≥ 0", tokens="-1")
+    refused("note пуст", "note пуст", note=" ")
+    refused("дата в будущем", "в будущем", date="2026-12-01")
+    refused("дата раньше предыдущей строки", "раньше предыдущей строки", date="2026-10-01")
+    refused("номер промпта не по формату", "сначала цифры", prompt="abc")
+    refused("дата — не дата", "настоящая дата", date="2026-13-45")
+    rc = w("add", *args())
+    check("учёт затрат: строка на идею принята", rc == 0, out[0][-200:])
+    rc = w("report")
+    check("учёт затрат: report — по промптам, по идеям, события на 100K токенов",
+          rc == 0 and "| 2026-10-02 | 7 | SYSTEM | 120,000 | 0.0862 |" in out[0] and f"| {iid} | 5,000 | 0.0000 | 0 | 0 |" in out[0]
+          and "на 100K записанных токенов: 0.000." in out[0], out[0][-300:])
+    check("учёт затрат: чистый файл — validate без COST", "COST" not in codes(V.run_checks(root, TODAY)))
+
+    def vdef(name, why, text):
+        with mutate(root, [cost_log.COST_REL]):
+            p.write_bytes(p.read_bytes() + text.encode("utf-8"))
+            errs = V.run_checks(root, TODAY).errors
+        check(f"учёт затрат, дефект «{name}» → COST", any(c == "COST" and why in m for c, m in errs), f"{errs[:3]}")
+    vdef("usd nan, дописано руками", "usd 'nan'", "2026-10-04,9,SYSTEM,1,nan,руками\n")
+    vdef("повтор промпта, дописано руками", "8 уже записан", "2026-10-04,8,SYSTEM,1,0,руками\n")
+    with mutate(root, [cost_log.COST_REL]):
+        p.write_text("date;prompt;ideas;tokens;usd;note\n", encoding="utf-8")
+        errs = V.run_checks(root, TODAY).errors
+    check("учёт затрат, дефект «заголовок через ;» → COST", any(c == "COST" and "колонки" in m for c, m in errs), f"{errs[:3]}")
+
+
+def run_append_only(base: Path):
+    """Журнал решений и учёт затрат только дописываются (ADR-057): validate.py сверяет их с историей git."""
+    if shutil.which("git") is None:
+        check("дописывание: нет git в PATH — APPEND_ONLY не протестирован", False)
+        return
+    root = base / "append"
+    root.mkdir()
+    seed(root)
+    r = str(root)
+    q = lambda fn, *argv: _quiet(fn, ["--root", r, "--today", TODAY, *argv])
+    q(new_idea.main, "--slug", "app", "--title", "app", "--lane", "B2B", "--source", "selftest", "--date", "2026-10-01")
+    g = L.load_gates(root)
+    idea = L.Repo(root).ideas[-1]
+    set_card(root, g, idea, vals=GOOD, ko={})
+    q(score.main, "--idea", idea["id"])
+    card = f"{L.idea_folder(root, g, idea).relative_to(root).as_posix()}/00_CARD.md"
+    q(gate_main, "--idea", idea["id"], "--outcome", "Go", "--route", "screen", "--reviewer", "agent:selftest",
+      "--evidence", card, "--date", "2026-10-02")
+    _quiet(cost_log.main, ["add", "--root", r, "--today", TODAY, "--prompt", "1", "--ideas", "SYSTEM", "--tokens", "1000",
+                           "--usd", "0", "--note", "синтетика", "--date", "2026-10-02"])
+    git = lambda *a: subprocess.run(["git", "-C", r, *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for a in (("init", "-q"), ("config", "user.name", "Synth Zyxappend"), ("config", "user.email", "selftest@example.invalid"),
+              ("config", "core.autocrlf", "false")):
+        git(*a)
+    COST = cost_log.COST_REL
+    ap = lambda c: [m for code, m in c.errors if code == "APPEND_ONLY"]
+    c = V.run_checks(root, TODAY)
+    check("дописывание: коммитов нет — только WARN APPEND_ONLY", not ap(c) and "APPEND_ONLY" in {x for x, _ in c.warns},
+          f"{c.errors[:2]} {c.warns[:3]}")
+    git("add", "-A")
+    git("commit", "-q", "-m", "s1")
+    c = V.run_checks(root, TODAY)
+    check("дописывание: после коммита — validate чист, без WARN APPEND_ONLY",
+          not c.errors and "APPEND_ONLY" not in {x for x, _ in c.warns}, f"{c.errors[:2]} {c.warns[:3]}")
+
+    def case(name, act, want, rels=(LOG_CSV, COST)):
+        with mutate(root, list(rels)):
+            act()
+            got = ap(V.run_checks(root, TODAY))
+        ok = all(any(x in m for m in got) for x in want) if want else not got
+        check(f"дописывание: {name} → {'APPEND_ONLY' if want else 'без APPEND_ONLY'}", ok, f"{got[:2]}")
+    case("правка прогноза в старой строке журнала", lambda: edit(root, LOG_CSV, lambda x: True, p_order="0.3"),
+         ["GATE_LOG.csv: запись №1 (строка 2) в версии «рабочая копия»", "изменены поля p_order"])
+    case("последняя строка журнала удалена", lambda: save_rows(root, LOG_CSV, rows(root, LOG_CSV)[:-1]),
+         ["GATE_LOG.csv: запись №1", "записи нет"])
+    case("новая строка дописана в конец", lambda: append(root, LOG_CSV, date="2026-10-03", id=idea["id"], rev="1",
+                                                             gate="G2", outcome="Hold", reviewer="agent:selftest"), [])
+    case("правка старой строки учёта затрат", lambda: (root / COST).write_bytes((root / COST).read_bytes().replace(b",1000,", b",999,")),
+         ["COST_LOG.csv: запись №1", "изменены поля tokens"])
+    case("учёт затрат удалён", lambda: (root / COST).unlink(), ["COST_LOG.csv: запись №1", "записи нет"])
+    edit(root, LOG_CSV, lambda x: True, p_order="0.3")
+    git("commit", "-q", "-am", "s2: правка старой строки без validate")
+    marker = root / L.PRIVATE_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("selftest\n", encoding="utf-8")
+    try:
+        work = ap(V.run_checks(root, TODAY))
+        marker.unlink()
+        public = ap(V.run_checks(root, TODAY))
+        marker.write_text("selftest\n", encoding="utf-8")
+        git("revert", "--no-edit", "HEAD")
+        fixed = ap(V.run_checks(root, TODAY))
+    finally:
+        marker.unlink(missing_ok=True)
+    s1 = git("rev-parse", "--short=7", "HEAD~2").stdout.strip()
+    check("дописывание: правка уже в коммите — рабочий репозиторий ловит её по истории git",
+          any(f"принятой «{s1}»" in m and "изменены поля p_order" in m for m in work), f"{work[:2]}")
+    check("дописывание: открытая копия (нет приватного MANIFEST.yaml) сверяет только HEAD — правки публикации не ошибка",
+          not public, f"{public[:2]}")
+    check("дописывание: правка возвращена следующим коммитом (git revert) — ошибки нет", not fixed, f"{fixed[:2]}")
 
 
 def run_publish(base: Path):
@@ -1611,9 +1769,11 @@ def main(argv=None) -> int:
         run_refusals(base)
         run_versions(base)
         run_journal_v2(base)
+        run_cost(base)
         run_policy(root)
         run_opportunity(root)
         run_git(base)
+        run_append_only(base)
         run_publish(base)
     finally:
         if a.keep:

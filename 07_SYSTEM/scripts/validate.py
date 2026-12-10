@@ -17,9 +17,14 @@ VIEWS виды устарели; MEMORY MEMORY.md больше лимита; GIT
 скрыт .gitignore; PRIVATE_TRACKED в git файл из приватной папки; PRIVATE_NAME имя из локального списка в
 отслеживаемом файле (печатается номер строки списка, а не имя) или сам список в git; полное имя из отслеживаемого
 AUTHORS в README*.md корня — не находка (имя автора публично по его решению, ADR-048); INTERNAL проверка упала
-(VERDICT всё равно печатается); OPPORTUNITY нарушен precommit, схема фактов или производный вид радара.
+(VERDICT всё равно печатается); OPPORTUNITY нарушен precommit, схема фактов или производный вид радара;
+INPUTS копия входов строки v2 (ADR-055) или папка копий: папка без строки журнала, файл сверх MANIFEST (ADR-057);
+COST строка учёта затрат COST_LOG.csv (cost_log.py); APPEND_ONLY старая строка GATE_LOG.csv или COST_LOG.csv изменена
+или удалена: в рабочем репозитории — по истории git по первым родителям и рабочей копии, в открытой копии — HEAD против
+рабочей копии (ADR-057).
 WARN не меняет VERDICT: GIT (корень проекта — не корень git, проверки git
-пропущены), FORCE_ADDED (файл в git, но подходит под правило .gitignore — нужно исключение «!путь»).
+пропущены), FORCE_ADDED (файл в git, но подходит под правило .gitignore — нужно исключение «!путь»),
+APPEND_ONLY (нет коммитов или файла ещё нет в истории — сверять не с чем).
 """
 from __future__ import annotations
 
@@ -34,6 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ideas_lib as L  # noqa: E402
+import cost_log as CL  # noqa: E402
 import opportunity_radar as O  # noqa: E402
 
 
@@ -406,6 +412,15 @@ def check_log(c: Ctx):
         if out in ("Kill", "Pivot") and n >= int(rules["lesson_file_from_gate"]):
             if L.file_state(c.root, g, idea, "DECISION.md") != "filled":
                 c.E("LESSON", f"{loc}: {out} на G{n} — нужен заполненный DECISION.md (урок)")
+    if copies:      # на диске — только копии строк журнала и только файлы их MANIFEST (ADR-057)
+        for p in L.inputs_disk_problems(c.root, {r["inputs_sha256"] for r in c.log if L.SHA256_RE.match(r["inputs_sha256"])}):
+            c.E("INPUTS", p)
+
+
+def check_cost(c: Ctx):
+    """Учёт затрат 01_BACKLOG/COST_LOG.csv (C19, ADR-057): та же проверка строки, что у cost_log.py add."""
+    for p in CL.file_problems(c.root, {i["id"] for i in c.ideas}, c.today):
+        c.E("COST", p)
 
 
 def check_state(c: Ctx):
@@ -554,7 +569,7 @@ def _z(out: str) -> list[str]:
 def check_git(c: Ctx):
     """Что git на самом деле хранит (E-895, ADR-013, ADR-034). Только если корень проекта — корень git-репозитория:
     самотест и мутационная проверка работают во временных папках, а над ними может оказаться чужой репозиторий."""
-    skip = "проверки GIT_IGNORED / FORCE_ADDED / PRIVATE_* пропущены"
+    skip = "проверки GIT_IGNORED / FORCE_ADDED / PRIVATE_* / APPEND_ONLY пропущены"
     if not (c.root / ".git").exists():
         c.W("GIT", f"корень проекта — не корень git-репозитория: {skip}")
         return
@@ -571,6 +586,11 @@ def check_git(c: Ctx):
              *reg.get("views", []), *reg.get("generated_blocks", [])}
     for r in c.log:
         paths |= {p.strip().replace("\\", "/") for p in r["evidence"].split(";") if p.strip()}
+        if L.SHA256_RE.match(r["inputs_sha256"]):          # копия входов строки v2 — тоже источник истины (ADR-057)
+            paths |= set(L.inputs_paths(c.root, r["inputs_sha256"]))
+    if (c.root / CL.COST_REL).is_file():
+        paths.add(CL.COST_REL)
+    check_append_only(c)
     ig = _git(c.root, "check-ignore", "-z", "--stdin", stdin="\0".join(sorted(paths)) + "\0")
     if ig.returncode not in (0, 1):
         c.W("GIT", f"git check-ignore: {ig.stderr.strip()[:200]}")
@@ -585,6 +605,32 @@ def check_git(c: Ctx):
         c.E("PRIVATE_TRACKED", f"в git {len(leaked)} файл(ов) из приватных папок: {', '.join(leaked[:5])}"
                                f"{' …' if len(leaked) > 5 else ''} — git rm --cached (ADR-013)")
     check_private_names(c, reg)
+
+
+def check_append_only(c: Ctx):
+    """GATE_LOG.csv и COST_LOG.csv только дописываются (ADR-057). Рабочий репозиторий (есть PRIVATE_MARKER): версии
+    из истории HEAD по первым родителям и рабочая копия — каждая дописывает последнюю принятую; правка, позже
+    возвращённая, не в счёт, а неисправленная ловится и после коммита. Открытая копия: только HEAD против рабочей копии
+    — правки текста при публикации законно меняют её старые строки."""
+    walk = (c.root / L.PRIVATE_MARKER).is_file()
+    for rel in (c.g["registry"]["gate_log_csv"], CL.COST_REL):
+        p = c.root / rel
+        vers = L.git_versions(c.root, rel)
+        if vers is None:
+            c.W("APPEND_ONLY", f"{rel}: git log не отработал (нет коммитов?) — дописывание не проверено")
+            continue
+        if not vers:
+            if p.is_file():
+                c.W("APPEND_ONLY", f"{rel}: файла нет в истории git — сверять не с чем; проверка начнётся после коммита")
+            continue
+        work = p.read_bytes() if p.is_file() else None
+        _, broken = L.append_walk([(s[:7], L.csv_rows(b)) for s, b in (vers if walk else vers[-1:])]
+                                  + [("рабочая копия", L.csv_rows(work))])
+        if broken:
+            ok_at, bad_at, i, cols = broken
+            what = f"изменены поля {', '.join(cols)}" if cols else "записи нет"
+            c.E("APPEND_ONLY", f"{rel}: запись №{i + 1} (строка {i + 2}) в версии «{bad_at}» не та, что в принятой «{ok_at}»: "
+                               f"{what}. Файл только дописывается: верните прежнее значение, исправление — новой строкой")
 
 
 def check_private_names(c: Ctx, reg: dict):
@@ -654,7 +700,7 @@ def run_checks(root: Path, today: str | None = None, views: bool = True) -> Ctx:
         c.E("INTERNAL", f"project: {type(e).__name__}: {e}")
         return c
     c.loaded = True
-    for name in ("check_ideas", "check_log", "check_state", "check_wip", "check_folders",
+    for name in ("check_ideas", "check_log", "check_cost", "check_state", "check_wip", "check_folders",
                  *(("check_views",) if views else ()), "check_memory", "check_opportunity_radar", "check_git"):
         try:
             globals()[name](c)

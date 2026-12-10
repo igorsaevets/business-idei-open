@@ -40,24 +40,20 @@ def rows_at(root: Path, sha: str, rel: str) -> list[dict]:
     return list(csv.DictReader(io.StringIO(git(root, "show", f"{sha}:{rel}"))))
 
 
-def appended(prev: list[dict], rows: list[dict]) -> bool:
-    """rows продолжает prev: старые строки те же по колонкам prev, а новые колонки у них пусты (журнал v2, ADR-055)."""
-    if len(rows) < len(prev):
-        return False
-    return all(all(b.get(k) == v for k, v in a.items()) and not any(b.get(k) for k in b.keys() - a.keys())
-               for a, b in zip(prev, rows))
+appended = L.appended      # одна функция с validate.py APPEND_ONLY (ADR-057)
 
 
 def decisions(root: Path) -> list[tuple[str, dict]]:
-    """(коммит, строка) для каждой строки журнала — в том коммите, который её дописал."""
-    out, prev = [], []
-    for sha in git(root, "log", "--reverse", "--format=%H", "--", LOG_REL).split():
-        rows = rows_at(root, sha, LOG_REL)
-        if not appended(prev, rows):
-            raise RuntimeError(f"{sha[:7]}: журнал переписан, а не дописан — калибровка по нему недостоверна")
-        out += [(sha, r) for r in rows[len(prev):]]
-        prev = rows
-    return out
+    """(коммит, строка) для каждой строки журнала — в том коммите, который её дописал. Обход истории — тот же, что у
+    validate.py APPEND_ONLY (ADR-057): правка, позже возвращённая, не в счёт; неисправленная — отказ."""
+    vers = L.git_versions(root, LOG_REL)
+    if vers is None:
+        raise RuntimeError(f"git log {LOG_REL} не отработал — истории журнала нет")
+    added, broken = L.append_walk([(s, L.csv_rows(b)) for s, b in vers])
+    if broken:
+        raise RuntimeError(f"{broken[1][:7]}: журнал переписан, а не дописан (запись №{broken[2] + 1}) — калибровка по нему "
+                           "недостоверна")
+    return added
 
 
 def card_values(root: Path, sha: str, iid: str, gates: dict) -> dict[str, str]:
@@ -150,7 +146,25 @@ def forecast_report(log: list[dict], today: str) -> list[str]:
     else:
         out.append(f"Brier {bs['brier']:.4f}; базовая частота {bs['base']:.3f}; Brier базовой частоты {bs['brier_base']:.4f}; "
                    f"skill {bs['skill']:+.3f} (> 0 — лучше базовой частоты), решённых {bs['n']}.")
+    if res:     # разрез (ADR-057): средний прогноз решённых против их частоты событий — описание, а не оценка
+        out += ["", "| разрез | прогнозов | решено | событий | средний прогноз решённых |", "|---|---|---|---|---|"]
+        for name, key in (("кто решил", decider), ("гейт", lambda r: r["gate"])):
+            for k in sorted({key(r) for _, _, r in res}):
+                grp = [(p, y) for p, y, r in res if key(r) == k]
+                dn = [(p, y) for p, y in grp if y in (0, 1)]
+                mean = f"{sum(p for p, _ in dn) / len(dn):.3f}" if dn else "—"
+                out.append(f"| {name}: {k} | {len(grp)} | {len(dn)} | {sum(y for _, y in dn)} | {mean} |")
     return out
+
+
+def decider(r: dict) -> str:
+    """Кто решил (журнал v2): владелец сам, агент по поручению владельца или агент сам (ADR-055)."""
+    d = r.get("decided_by") or ""
+    if d == "owner":
+        return "владелец"
+    if d.startswith("agent:"):
+        return "поручение" if r.get("reviewer") == "owner" else "агент"
+    return "—"
 
 
 def build(root: Path) -> list[dict]:
@@ -258,6 +272,18 @@ def selfcheck() -> int:
     res.append(("одни «да» — не откалибровано", "why" in brier([(0.9, 1)]), ""))
     res.append(("журнал дописан с новыми колонками", appended([{"a": "1"}], [{"a": "1", "x": ""}, {"a": "2", "x": "y"}])
                 and not appended([{"a": "1"}], [{"a": "1", "x": "z"}]) and not appended([{"a": "1"}], [{"a": "2", "x": ""}]), ""))
+    v = lambda *a: [{"a": x} for x in a]
+    _, ok = L.append_walk([("c1", v("1")), ("c2", v("9", "2")), ("c3", v("1", "2", "3"))])
+    _, bad = L.append_walk([("c1", v("1", "2")), ("c2", v("1", "7")), ("c3", v("1", "7", "3"))])
+    res.append(("история: правка, позже возвращённая, не в счёт; неисправленная — запись и версия",
+                ok is None and bad == ("c1", "c2", 1, ["a"]), f"{ok} | {bad}"))
+    split = [dict(row("S", "2026-01-01", "G1", "Go", "screen", "0.3", "2026-03-31"), reviewer="agent:a", decided_by="agent:a"),
+             dict(row("T", "2026-01-01", "G2", "Go", "desk", "0.4", "2026-03-31"), reviewer="owner", decided_by="agent:a"),
+             dict(row("U", "2026-01-01", "G2", "Hold", "", "0.2", "2026-12-31"), reviewer="owner", decided_by="owner")]
+    rep2 = "\n".join(forecast_report(split, "2026-09-01"))
+    want2 = ["| кто решил: агент | 1 | 1 | 0 | 0.300 |", "| кто решил: поручение | 1 | 1 | 0 | 0.400 |",
+             "| кто решил: владелец | 1 | 0 | 0 | — |", "| гейт: G2 | 2 | 1 | 0 | 0.400 |"]
+    res.append(("разрез прогнозов по «кто решил» и гейту", all(x in rep2 for x in want2), rep2[-300:]))
     for name, ok, why in res:
         print(f"{name}: {'OK' if ok else 'FAIL ' + why}")
     ok = all(x[1] for x in res)
