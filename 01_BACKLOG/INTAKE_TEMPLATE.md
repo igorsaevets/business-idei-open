@@ -9,8 +9,8 @@
 3. Заполните карточку: §1–§3 коротко; §4 нокауты K1–K5 (PASS / OPEN / FAIL и обоснование); §5 рубрика (0–10 или «?»; у каждого балла — обоснование с источником).
 4. `python 07_SYSTEM/scripts/score.py --idea IDEA-NNN` — счёт-диапазон попадёт в реестр.
 5. Решение G1 «Отбор» (решает агент):
-   `python 07_SYSTEM/scripts/gate.py --idea IDEA-NNN --outcome Go --route screen --reviewer agent:<имя> --evidence 02_IDEAS/IDEA-NNN-<slug>/00_CARD.md --p-order <0–1>` — прогноз до исхода: вероятность события «деньги или подпись» к сроку (по умолчанию +180 дней, ADR-055)
-   либо `--outcome Kill --note "..."`, либо `--outcome Hold --review-by YYYY-MM-DD --note "..."`.
+   `python 07_SYSTEM/scripts/gate.py --idea IDEA-NNN --outcome Go --route screen --reviewer agent:<имя> --evidence 02_IDEAS/IDEA-NNN-<slug>/00_CARD.md --p-order <строго между 0 и 1>` — прогноз до исхода: вероятность события «деньги или подпись» к сроку (по умолчанию +180 дней, не дальше 730; закрытие идеи до срока считается «нет»; ADR-055, ADR-056)
+   либо `--outcome Kill --note "..."` (у Kill прогноза нет: исход уже известен), либо `--outcome Hold --review-by YYYY-MM-DD --note "..." --p-order <строго между 0 и 1>`.
 6. `python 07_SYSTEM/scripts/validate.py` → `VERDICT: OK`, затем коммит.
 
 Не заполняется за 10 минут — идея сырая: упростите её или оставьте «?» и OPEN. Число без источника не пишем: нет данных — «?» (AGENTS.md §12).

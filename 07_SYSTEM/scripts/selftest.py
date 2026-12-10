@@ -57,7 +57,10 @@ def gate_main(argv):
     а новые поля — случаи run_journal_v2, они зовут gate.main напрямую."""
     argv = list(argv)
     val = lambda k: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else None
-    if val("--outcome") != "Resume" and "--p-order" not in argv:
+    if "--no-forecast" in argv:         # строка после события: прогноза нет (ADR-056)
+        argv.remove("--no-forecast")
+    elif (val("--outcome") not in ("Resume", "Kill") and val("--route") not in ("paid", "payments", "po")
+          and "--p-order" not in argv):
         argv += ["--p-order", "0.1"]
     if val("--reviewer") == "owner" and "--decided-by" not in argv:
         argv += ["--decided-by", "owner"]
@@ -1079,23 +1082,48 @@ def run_journal_v2(base: Path):
     go = ["--idea", idea["id"], "--outcome", "Go", "--route", "screen", "--reviewer", "agent:selftest",
           "--date", "2026-10-02", "--evidence", rel("00_CARD.md")]
     refused("Go без прогноза", *go, why="--p-order: вероятность")
-    refused("прогноз 1.5", *go, "--p-order", "1.5", why="--p-order 1.5: нужно число от 0 до 1")
-    refused("прогноз nan", *go, "--p-order", "nan", why="нужно число от 0 до 1")
+    refused("прогноз 1.5", *go, "--p-order", "1.5", why="--p-order 1.5: нужно число строго между 0 и 1")
+    refused("прогноз nan", *go, "--p-order", "nan", why="строго между 0 и 1")
+    refused("прогноз 0 — уверенность, а не прогноз", *go, "--p-order", "0", why="--p-order 0.0: нужно число строго")
+    refused("прогноз −0.1", *go, "--p-order", "-0.1", why="--p-order -0.1: нужно число строго")
     refused("срок прогноза не позже даты решения", *go, "--p-order", "0.2", "--p-by", "2026-10-02", why="--p-by 2026-10-02")
+    refused("срок прогноза — не дата", *go, "--p-order", "0.2", "--p-by", "2026-13-45", why="--p-by 2026-13-45")
+    refused("срок прогноза дальше 730 дней", *go, "--p-order", "0.2", "--p-by", "2028-10-02", why="не позже 2028-10-01")
     refused("решение владельца при --reviewer агента", *go, "--p-order", "0.2", "--decided-by", "owner",
             why="записывают с --reviewer owner")
+    refused("агент записал решение другого агента", *go, "--p-order", "0.2", "--decided-by", "agent:other",
+            why="агент записывает только своё решение")
+    bad_lines = [b"", b"x" * 64 + b"  a.md\n", b"0" * 64 + b"  a.md", b"0" * 64 + b"  ../a.md\n",
+                 b"0" * 64 + b"  C:/a.md\n", b"0" * 64 + b"  a\\b.md\n", b"0" * 64 + b"  /a.md\n", b"0" * 64 + b"  a//b.md\n"]
+    check("журнал v2: MANIFEST — только «<sha256>  путь\\n», путь без «..», «\\», диска и ведущей «/»",
+          L.read_manifest(b"0" * 64 + b"  a/b.md\n") == [("0" * 64, "a/b.md")]
+          and all(L.read_manifest(x) is None for x in bad_lines[1:]), "")
+    try:
+        L.inputs_manifest(root, ["02_IDEAS/../00_META/GATES.yaml"])
+        unsafe = "принят"
+    except L.RegistryError as e:
+        unsafe = str(e)
+    try:
+        L.write_inputs(root, b"m\n", {"../escape.md": b"x"})
+        escape = "записано"
+    except L.RegistryError as e:
+        escape = str(e)
+    check("журнал v2: вход с «..» не попадает в MANIFEST, а копия — за папку копии",
+          "без «..»" in unsafe and "вне папки" in escape and not (root / "01_BACKLOG/escape.md").exists(), f"{unsafe} | {escape}")
     big = root / rel("08_BIG.md")
     big.write_bytes(b"x" * (L.INPUTS_MAX_BYTES + 1))
     refused("входы решения больше предела", *go, "--p-order", "0.2", "--evidence", rel("08_BIG.md"), why="сводка, а не выгрузка")
     big.unlink()
 
     card0 = (root / rel("00_CARD.md")).read_bytes()
-    rc = w(gate.main, *go, "--p-order", "0.2")
+    rc = w(gate.main, *go[:-1], str((root / rel("00_CARD.md")).resolve()), "--p-order", "0.2")   # путь — абсолютный
     r = rows(root, LOG_CSV)[-1]
     snap = L.inputs_folder(root, r["inputs_sha256"] or "-")
     man = (snap / L.INPUTS_MANIFEST).read_bytes() if (snap / L.INPUTS_MANIFEST).is_file() else b""
-    check("журнал v2: Go пишет кто решил, прогноз со сроком +180 дней и копию входов с хешами",
-          rc == 0 and r["decided_by"] == "agent:selftest" and r["p_order"] == "0.2" and r["p_by"] == "2027-03-31"
+    check("журнал v2: Go пишет кто решил, прогноз со сроком +180 дней и копию входов с хешами; абсолютный путь "
+          "доказательства записан от корня проекта, живая карточка цела",
+          rc == 0 and r["evidence"] == rel("00_CARD.md") and (root / rel("00_CARD.md")).read_bytes() == card0
+          and r["decided_by"] == "agent:selftest" and r["p_order"] == "0.2" and r["p_by"] == "2027-03-31"
           and hashlib.sha256(man).hexdigest() == r["inputs_sha256"] and (snap / rel("00_CARD.md")).read_bytes() == card0
           and f"{hashlib.sha256(card0).hexdigest()}  {rel('00_CARD.md')}\n" in man.decode("utf-8"),
           f"rc={rc}; {said[0].strip()[-200:]}")
@@ -1114,15 +1142,48 @@ def run_journal_v2(base: Path):
     r = rows(root, LOG_CSV)[-1]
     check("журнал v2: решение, порученное владельцем агенту, отличимо от решения владельца",
           rc == 0 and r["reviewer"] == "owner" and r["decided_by"] == "agent:selftest", f"rc={rc}; {said[0].strip()[-200:]}")
-    rc = w(gate.main, "--idea", idea["id"], "--outcome", "Resume", "--reviewer", "agent:selftest", "--date", "2026-10-04")
+    resume = ["--idea", idea["id"], "--outcome", "Resume", "--reviewer", "agent:selftest", "--date", "2026-10-04"]
+    refused("прогноз у Resume", *resume, "--p-order", "0.1", why="Resume — событие, а не решение")
+    rc = w(gate.main, *resume)
     r = rows(root, LOG_CSV)[-1]
     check("журнал v2: Resume — событие: без прогноза, но с копией входов",
           rc == 0 and r["p_order"] == r["p_by"] == "" and bool(L.SHA256_RE.match(r["inputs_sha256"])), f"rc={rc}")
     for f in ("02_MARKET_RESEARCH.md", "04_COMPETITORS.md", "07_LEGAL_RISK.md"):
         fill(root, g, idea, f)
-    rc = w(gate.main, "--idea", idea["id"], "--outcome", "Go", "--route", "desk", "--reviewer", "agent:selftest",
-           "--date", "2026-10-05", "--evidence", rel("02_MARKET_RESEARCH.md"), "--p-order", "0.1")
+    g2go = ["--idea", idea["id"], "--outcome", "Go", "--route", "desk", "--reviewer", "agent:selftest",
+            "--date", "2026-10-05", "--evidence", rel("02_MARKET_RESEARCH.md"), "--p-order", "0.1"]
+    real_wb, calls = Path.write_bytes, [0]
+
+    def flaky(self, data):              # вторая запись в копию входов падает: «диск полон»
+        if L.INPUTS_REL in self.as_posix():
+            calls[0] += 1
+            if calls[0] == 2:
+                raise RuntimeError("сбой записи копии (selftest)")
+        return real_wb(self, data)
+    before = state()
+    Path.write_bytes = flaky
+    try:
+        rc = w(gate.main, *g2go)
+    finally:
+        Path.write_bytes = real_wb
+    check("журнал v2: сбой посреди записи копии входов — копия убрана, всё как было",
+          rc == 2 and calls[0] >= 2 and state() == before and "всё возвращено как было" in said[0],
+          f"rc={rc}; calls={calls[0]}; {said[0].strip()[-160:]}")
+    rc = w(gate.main, *g2go)
     check("журнал v2: G2 Go принят", rc == 0, said[0].strip()[-200:])
+
+    w(new_idea.main, "--slug", "vkill", "--title", "vkill", "--lane", "B2B", "--source", "selftest", "--date", "2026-10-01")
+    idea2 = L.Repo(root).ideas[-1]
+    set_card(root, g, idea2, vals=GOOD, ko={})
+    w(score.main, "--idea", idea2["id"])
+    kill = ["--idea", idea2["id"], "--outcome", "Kill", "--reviewer", "agent:selftest", "--date", "2026-10-02",
+            "--evidence", f"02_IDEAS/{idea2['id']}-{idea2['slug']}/00_CARD.md", "--note", "синтетика: K4"]
+    refused("прогноз у Kill", *kill, "--p-order", "0.1", why="Kill закрывает идею")
+    rc = w(gate.main, *kill)
+    r = rows(root, LOG_CSV)[-1]
+    check("журнал v2: Kill без прогноза — исход «нет» уже известен (ADR-056)",
+          rc == 0 and r["outcome"] == "Kill" and r["p_order"] == r["p_by"] == "" and r["decided_by"] == "agent:selftest",
+          f"rc={rc}; {said[0].strip()[-200:]}")
 
     is_go = lambda gn: (lambda r: r["gate"] == gn and r["outcome"] == "Go")
     g1 = [x for x in rows(root, LOG_CSV) if is_go("G1")(x)][0]
@@ -1153,6 +1214,46 @@ def run_journal_v2(base: Path):
     defect("строка без полей v2 после строк v2", "SCHEMA", "нет полей журнала v2",
            lambda: append(root, LOG_CSV, date="2026-10-06", id=idea["id"], rev="1", gate="G3", outcome="Hold",
                           reviewer="agent:selftest", review_by="2026-11-20", note="без полей v2"))
+    defect("прогноз 0", "FORECAST", "строго между 0 и 1", lambda: edit(root, LOG_CSV, is_go("G1"), p_order="0"))
+    defect("срок прогноза = дата решения", "FORECAST", "p_by '2026-10-02'", lambda: edit(root, LOG_CSV, is_go("G1"), p_by="2026-10-02"))
+    defect("срок прогноза дальше 730 дней", "FORECAST", "не позже 2028-10-01",
+           lambda: edit(root, LOG_CSV, is_go("G1"), p_by="2028-10-02"))
+    defect("прогноз у Kill", "FORECAST", "прогноза нет", lambda: edit(root, LOG_CSV, lambda x: x["outcome"] == "Kill", p_order="0.1"))
+    defect("агент записал решение другого агента", "DECIDER", "агент записывает только своё решение",
+           lambda: edit(root, LOG_CSV, is_go("G1"), decided_by="agent:other"))
+    defect("доказательство убрали из строки — в копии лишний файл", "INPUTS", "лишний файл в копии входов",
+           lambda: edit(root, LOG_CSV, is_go("G2"), evidence=rel("00_CARD.md")))
+    g2r = [x for x in rows(root, LOG_CSV) if is_go("G2")(x)][0]
+    ev_row = dict(date="2026-10-06", id=idea["id"], rev="1", gate="G3", outcome="Go", route="paid", k="3",
+                  reviewer="owner", decided_by="owner", note="владелец 2026-10-06: «да»",
+                  evidence=rel("02_MARKET_RESEARCH.md"), inputs_sha256=g2r["inputs_sha256"])
+    defect("прогноз у самой строки-события", "FORECAST", "прогноза нет",
+           lambda: append(root, LOG_CSV, **ev_row, p_order="0.5", p_by="2027-01-01"))
+    defect("прогноз после события", "FORECAST", "прогноза нет",
+           lambda: (append(root, LOG_CSV, **ev_row),
+                    append(root, LOG_CSV, **dict(ev_row, date="2026-10-07", gate="G4", outcome="Hold", route="", k="",
+                                                 review_by="2026-11-20", p_order="0.5", p_by="2027-01-01"))))
+    inputs = root / L.INPUTS_REL
+    away = inputs.with_name(inputs.name + "-away")
+    with mutate(root, [LOG_CSV]):       # G3 по доле: k = 0 из 20 — порог не пройден ни по копии, ни по сегодняшним файлам
+        append(root, LOG_CSV, **dict(ev_row, route="interviews", k="0", n="20", p_order="0.2", p_by="2027-01-01"))
+        priv = V.run_checks(root, TODAY)
+        os.replace(inputs, away)
+        try:
+            pub = V.run_checks(root, TODAY)
+            (root / L.PRIVATE_MARKER).parent.mkdir(parents=True, exist_ok=True)
+            (root / L.PRIVATE_MARKER).write_text("selftest\n", encoding="utf-8")
+            lost = V.run_checks(root, TODAY)
+        finally:
+            (root / L.PRIVATE_MARKER).unlink(missing_ok=True)
+            os.replace(away, inputs)
+    th = lambda cx: [m for c, m in cx.errors if c == "THRESHOLD" and "interviews" in m]
+    check("журнал v2: строку v2 по доле проверяют по копии входов, а без папки копий (открытая копия) — не по "
+          "сегодняшним файлам: одно предупреждение, без ошибок INPUTS",
+          bool(th(priv)) and not th(pub) and not [c for c, _ in pub.errors if c == "INPUTS"]
+          and sum(c == "INPUTS" for c, _ in pub.warns) == 1, f"{th(priv)[:1]} | {th(pub)[:1]} | {pub.warns[:2]}")
+    check("журнал v2: в рабочем репозитории (есть приватный MANIFEST.yaml) нет папки копий → INPUTS",
+          any(c == "INPUTS" and "рабочий репозиторий" in m for c, m in lost.errors), f"{lost.errors[:3]}")
 
     def forged_edge():                  # копия входов, где у карточки edge 3: G2 desk требует ≥ 4
         set_card(root, g, idea, vals=dict(GOOD, edge="3"))

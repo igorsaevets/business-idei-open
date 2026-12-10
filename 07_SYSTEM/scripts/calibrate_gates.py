@@ -84,22 +84,31 @@ def num(v: str | None) -> float | None:
     return float(v) if v and v.isdigit() else None
 
 
-def is_event(r: dict) -> bool:
-    """Событие прогноза: деньги или подпись — G3 Go по маршруту paid, G4 Go по payments / po (ADR-055)."""
-    return r["outcome"] == "Go" and (r["gate"], r.get("route", "")) in L.EVENT_ROUTES
+is_event = L.is_money_event
+SKILL_MIN_N = 30          # меньше решённых прогнозов — skill шум (Wilks; ADR-056): печатаем только Brier и частоту
 
 
-def resolve(f: dict, log: list[dict], today: str):
-    """Исход прогноза строки f: 1 — событие к сроку p_by; 0 — срок прошёл, идею не закрывали, события нет;
-    "censored" — идею закрыли (Kill) до срока без события: исход не наблюдён, это не «нет»; "open" — срок не наступил."""
-    iid, t = f["id"], f["p_by"]
-    if any(r["id"] == iid and is_event(r) and f["date"] <= r["date"] <= t for r in log):
-        return 1
-    if today <= t:
-        return "open"
-    if any(r["id"] == iid and r["outcome"] == "Kill" and f["date"] <= r["date"] <= t for r in log):
-        return "censored"
-    return 0
+def resolve(i: int, log: list[dict], today: str):
+    """Исход прогноза строки log[i] (ADR-056: конкурирующие исходы, «если вести идею по гейтам»). «Позже» — по порядку
+    журнала, а не по датам: строку не подвинуть задним числом. 1 — событие «деньги или подпись» по идее позже прогноза и
+    не позже p_by; 0 — позже прогноза и не позже p_by идею закрыли (Kill) без события, или срок прошёл без события
+    (пауза — часть процесса, тоже 0); "open" — срок не наступил; None — не прогноз: сама строка-событие или строка
+    после первого события (исход уже известен)."""
+    f, t = log[i], log[i]["p_by"]
+    if is_event(f) or any(r["id"] == f["id"] and is_event(r) for r in log[:i]):
+        return None
+    for r in log[i + 1:]:
+        if r["id"] == f["id"] and r["date"] <= t:
+            if is_event(r):
+                return 1
+            if r["outcome"] == "Kill":
+                return 0
+    return "open" if today <= t else 0
+
+
+def zero_bound(n: int) -> float:
+    """Верхняя граница 95 % для частоты события, если в n исходах событий 0: 1 − 0,05^(1/n) (точная, «правило трёх» ≈ 3/n)."""
+    return 1 - 0.05 ** (1 / n)
 
 
 def brier(pairs: list[tuple[float, int]]) -> dict:
@@ -115,15 +124,29 @@ def brier(pairs: list[tuple[float, int]]) -> dict:
 
 
 def forecast_report(log: list[dict], today: str) -> list[str]:
-    fs = [r for r in log if r.get("p_order")]
-    res = [(float(r["p_order"]), resolve(r, log, today)) for r in fs]
-    cnt = Counter(str(y) for _, y in res)
-    out = ["## Прогнозы решений (журнал v2, ADR-055)", "",
-           f"Прогнозов: {len(fs)}; событие «деньги или подпись» к сроку: {cnt['1']}; срок прошёл без события: {cnt['0']}; "
-           f"цензурировано (закрыта до срока): {cnt['censored']}; срок не наступил: {cnt['open']}."]
-    bs = brier([(p, y) for p, y in res if y in (0, 1)])
-    if "why" in bs:
-        out.append(f"Калибровка прогнозов: не откалибровано — {bs['why']}.")
+    res = [(float(r["p_order"]), resolve(i, log, today), r) for i, r in enumerate(log) if r.get("p_order")]
+    cnt = Counter(str(y) for _, y, _ in res)
+    done = [(p, y, r) for p, y, r in res if y in (0, 1)]
+    out = ["## Прогнозы решений (журнал v2, ADR-055, ADR-056)", "",
+           f"Прогнозов: {len(res)}; событие «деньги или подпись» к сроку: {cnt['1']}; «нет» (закрыта до срока или срок "
+           f"прошёл): {cnt['0']}; срок не наступил: {cnt['open']}; решённых идей: {len({r['id'] for _, _, r in done})} "
+           "(прогнозы одной идеи не независимы)."]
+    if cnt["None"]:
+        out.append(f"Не прогнозы (строка-событие или после события): {cnt['None']} — validate.py такие поля запрещает.")
+    bs = brier([(p, y) for p, y, _ in done])
+    if not done:
+        out.append("Калибровка прогнозов: не откалибровано — решённых прогнозов нет.")
+    elif "why" in bs:
+        mean = sum(p for p, _, _ in done) / len(done)
+        line = f"Калибровка прогнозов: не откалибровано — {bs['why']}; средний прогноз {mean:.3f}"
+        if bs["pos"] == 0:
+            ub = zero_bound(len(done))
+            line += (f", а при 0 событиях из {len(done)} частота не выше {ub:.3f} (95 %)"
+                     + (" — прогнозы завышены." if mean > ub else " — завышения пока не видно."))
+        out.append(line + ".")
+    elif bs["n"] < SKILL_MIN_N:
+        out.append(f"Brier {bs['brier']:.4f}; базовая частота {bs['base']:.3f}; Brier базовой частоты {bs['brier_base']:.4f}; "
+                   f"решённых {bs['n']} < {SKILL_MIN_N} — skill не считаю: при такой выборке это шум.")
     else:
         out.append(f"Brier {bs['brier']:.4f}; базовая частота {bs['base']:.3f}; Brier базовой частоты {bs['brier_base']:.4f}; "
                    f"skill {bs['skill']:+.3f} (> 0 — лучше базовой частоты), решённых {bs['n']}.")
@@ -204,14 +227,30 @@ def selfcheck() -> int:
     want = [(60, 4, 2, 0, 0), (65, 2, 1, 1, 1), (80, 1, 0, 2, 1)]
     res = [("сетка порогов", got == want, f"{got} != {want}")]
     row = lambda i, d, gt, o, rt, p, t: {"id": i, "date": d, "gate": gt, "outcome": o, "route": rt, "p_order": p, "p_by": t}
-    log = [row("A", "2026-01-01", "G1", "Go", "screen", "0.8", "2026-06-30"),
-           row("A", "2026-03-01", "G4", "Go", "payments", "0.9", "2026-08-30"),     # событие к сроку
+    log = [row("A", "2026-01-01", "G1", "Go", "screen", "0.8", "2026-06-30"),      # событие позже, к сроку → 1
+           row("A", "2026-03-01", "G4", "Go", "payments", "", ""),                  # само событие — не прогноз
            row("B", "2026-01-01", "G1", "Go", "screen", "0.3", "2026-06-30"),       # срок прошёл, не закрыта → 0
-           row("C", "2026-01-01", "G1", "Go", "screen", "0.5", "2026-06-30"),
-           row("C", "2026-02-01", "G2", "Kill", "", "0.1", "2026-07-30"),           # закрыта до срока → цензура
-           row("D", "2026-05-01", "G1", "Go", "screen", "0.2", "2026-12-31")]       # срок не наступил
-    labels = [resolve(r, log, "2026-09-01") for r in log]
-    res.append(("исходы прогнозов", labels == [1, 1, 0, "censored", "censored", "open"], f"{labels}"))
+           row("C", "2026-01-01", "G1", "Go", "screen", "0.5", "2026-06-30"),       # закрыта до срока → 0 (ADR-056)
+           row("C", "2026-02-01", "G2", "Kill", "", "", ""),
+           row("D", "2026-05-01", "G1", "Go", "screen", "0.2", "2026-12-31"),       # срок не наступил
+           row("E", "2026-01-01", "G1", "Go", "screen", "0.4", "2026-03-31"),       # закрыта после срока → 0
+           row("E", "2026-05-01", "G2", "Kill", "", "", ""),
+           row("F", "2026-04-01", "G3", "Go", "paid", "", ""),
+           row("F", "2026-04-01", "G4", "Hold", "", "0.9", "2026-09-30"),           # после события — не прогноз
+           row("G", "2026-01-01", "G1", "Go", "screen", "0.6", "2026-02-28"),       # событие после срока → 0
+           row("G", "2026-03-15", "G3", "Go", "paid", "", "")]
+    labels = [resolve(i, log, "2026-09-01") for i, r in enumerate(log) if r["p_order"]]
+    res.append(("исходы прогнозов: закрытие — «нет», событие — по порядку журнала",
+                labels == [1, 0, 0, "open", 0, None, 0], f"{labels}"))
+    bs = brier([(0.8, 1), (0.3, 0), (0.5, 0), (0.4, 0), (0.6, 0)])     # 0,90 / 5 = 0,18; база 0,2, её Brier 0,16
+    res.append(("Brier решённых прогнозов журнала", abs(bs.get("brier", 9) - 0.18) < 1e-9
+                and abs(bs.get("brier_base", 9) - 0.16) < 1e-9 and abs(bs.get("skill", 9) + 0.125) < 1e-9, f"{bs}"))
+    rep = "\n".join(forecast_report(log, "2026-09-01"))
+    res.append(("отчёт: решённых 5 < 30 — skill не печатается", "skill не считаю" in rep and "решённых идей: 5" in rep, rep[-160:]))
+    zero = [row(x, "2026-01-01", "G1", "Go", "screen", "0.5", "2026-03-31") for x in "HIJKLMNOPQ"]
+    rep0 = "\n".join(forecast_report(zero, "2026-09-01"))
+    res.append(("0 событий из 10: граница 1 − 0,05^(1/10) ≈ 0,259 < среднего 0,5 — прогнозы завышены",
+                abs(zero_bound(10) - 0.2589) < 1e-4 and "прогнозы завышены" in rep0, rep0[-160:]))
     bs = brier([(0.8, 1), (0.9, 1), (0.3, 0)])      # (0.04 + 0.01 + 0.09) / 3; база 2/3, её Brier 2/9
     res.append(("Brier против базовой частоты", abs(bs.get("brier", 9) - 0.14 / 3) < 1e-9
                 and abs(bs.get("brier_base", 9) - 2 / 9) < 1e-9 and abs(bs.get("skill", 9) - 0.79) < 1e-9, f"{bs}"))

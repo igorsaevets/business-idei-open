@@ -41,7 +41,9 @@ INPUTS_REL = "01_BACKLOG/DECISION_INPUTS"     # копии входов реше
 INPUTS_MANIFEST = "MANIFEST.sha256"
 INPUTS_MAX_BYTES = 5_000_000                  # входы одного решения; больше — доказательство не того размера (сводка, не выгрузка)
 FORECAST_DAYS = 180                           # срок прогноза по умолчанию (gate.py --p-by)
+FORECAST_MAX_DAYS = 730                       # срок дальше — прогноз годами не получит исхода (ADR-056)
 EVENT_ROUTES = {("G3", "paid"), ("G4", "payments"), ("G4", "po")}   # событие прогноза: деньги или подпись (D5)
+PRIVATE_MARKER = "07_SYSTEM/public_copy/MANIFEST.yaml"   # есть только в рабочем репозитории: открытая копия его не несёт
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 KO_KEYS = ["K1", "K2", "K3", "K4", "K5"]
 KO_VALUES = ("PASS", "OPEN", "FAIL")
@@ -966,13 +968,44 @@ def decision_inputs(root: Path, gates: dict, idea: dict, evidence: list[str]) ->
     return sorted(set(rels))
 
 
+def is_money_event(r: dict) -> bool:
+    """Событие прогноза: деньги или подпись — G3 Go по маршруту paid, G4 Go по payments / po (ADR-055)."""
+    return r["outcome"] == "Go" and (r["gate"], r.get("route", "")) in EVENT_ROUTES
+
+
+def forecast_needed(gates: dict, had_event: bool, gate: str, outcome: str, route: str) -> bool:
+    """Нужен ли строке прогноз «деньги или подпись к p_by» (ADR-056). Да — у решения, пока исход не известен.
+    Нет (p_order и p_by пусты): у Resume (событие, не решение), у Kill (идея закрыта — исход уже 0), у самой строки-события
+    и у всех строк идеи после первого события (исход уже 1)."""
+    if outcome not in gates["outcomes"] or outcome == "Kill" or had_event:
+        return False
+    return not is_money_event({"outcome": outcome, "gate": gate, "route": route})
+
+
+def safe_rel(rel: str) -> bool:
+    """Путь от корня проекта в форме «a/b/c»: без «\\», «:», ведущей «/», пустых частей, «.» и «..» —
+    такой путь нельзя увести из папки копии входов (ADR-056)."""
+    parts = rel.split("/")
+    return bool(rel) and "\\" not in rel and ":" not in rel and all(x not in ("", ".", "..") for x in parts)
+
+
+def canonical_rel(root: Path, p: str) -> str:
+    """Путь доказательства в одной форме: от корня проекта, через «/». Абсолютный путь в проекте или «a/../b» —
+    к ней; путь вне проекта — как есть (его отклонит проверка evidence)."""
+    rootr = Path(root).resolve()
+    pp = (rootr / p).resolve()
+    return pp.relative_to(rootr).as_posix() if pp.is_relative_to(rootr) and pp != rootr else p.replace("\\", "/")
+
+
 def inputs_manifest(root: Path, rels: list[str]) -> tuple[bytes, dict[str, bytes]]:
     """MANIFEST входов (строка «<sha256>  <путь>» на файл, по порядку путей) и байты файлов. Файла нет — пропуск:
     об этом уже говорят проверки карточки и evidence (второй отказ скрыл бы их от тестов, E-886).
-    Всё вместе больше INPUTS_MAX_BYTES — RegistryError."""
+    Всё вместе больше INPUTS_MAX_BYTES — RegistryError; путь не в форме safe_rel — RegistryError."""
     rootr = Path(root).resolve()
     files: dict[str, bytes] = {}
     for rel in rels:
+        if not safe_rel(rel):
+            raise RegistryError(f"вход решения {rel!r}: нужен путь от корня проекта через «/», без «..» и букв дисков")
         p = (rootr / rel).resolve()
         if p.is_relative_to(rootr) and p.is_file():
             files[rel] = p.read_bytes()
@@ -999,32 +1032,43 @@ def write_inputs(root: Path, manifest: bytes, files: dict[str, bytes]) -> tuple[
         return sha, [], []
     created: list[Path] = []
     new_dirs: list[Path] = []
-    for rel, data in [*sorted(files.items()), (INPUTS_MANIFEST, manifest)]:
-        p = folder / rel
-        d = p.parent
-        while not d.exists():
-            new_dirs.append(d)
-            d = d.parent
-        p.parent.mkdir(parents=True, exist_ok=True)
-        retry(lambda p=p, data=data: p.write_bytes(data))
-        created.append(p)
+    fr = folder.resolve()
+    for rel in files:
+        if not (safe_rel(rel) and (fr / rel).resolve().is_relative_to(fr)):
+            raise RegistryError(f"вход решения {rel!r}: копия легла бы вне папки {folder.name}")
+    try:
+        for rel, data in [*sorted(files.items()), (INPUTS_MANIFEST, manifest)]:
+            p = folder / rel
+            d = p.parent
+            while not d.exists():
+                new_dirs.append(d)
+                d = d.parent
+            p.parent.mkdir(parents=True, exist_ok=True)
+            created.append(p)           # до записи: оборванная запись тоже уйдёт при откате
+            retry(lambda p=p, data=data: p.write_bytes(data))
+    except BaseException:
+        restore({}, created, new_dirs)  # сбой посреди копии — убрать её здесь: вызывающий списков не получит (ADR-056)
+        raise
     return sha, created, new_dirs
 
 
 def read_manifest(data: bytes) -> list[tuple[str, str]] | None:
-    """[(sha256, путь)] из MANIFEST; None — строка не в формате «<sha256>  <путь>» или путь с «..»."""
+    """[(sha256, путь)] из MANIFEST; None — строка не в формате «<sha256>  <путь>\\n» или путь не в форме safe_rel."""
+    text = data.decode("utf-8", errors="replace")
+    if not text.endswith("\n"):
+        return None
     out = []
-    for line in data.decode("utf-8", errors="replace").splitlines():
-        m = re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line)
-        if not m or ".." in m.group(2).split("/") or m.group(2).startswith("/"):
+    for line in text[:-1].split("\n"):
+        m = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if not m or not safe_rel(m.group(2)):
             return None
         out.append((m.group(1), m.group(2)))
     return out
 
 
-def inputs_problems(root: Path, sha: str, must: list[str]) -> list[str]:
+def inputs_problems(root: Path, sha: str, must: list[str], may: list[str] = ()) -> list[str]:
     """Копия входов строки журнала цела: MANIFEST есть, его хеш = inputs_sha256, у каждого файла хеш из MANIFEST,
-    в копии есть must (карточка идеи и доказательства строки)."""
+    в копии есть must (карточка идеи и доказательства строки) и нет файлов кроме must и may (гипотеза)."""
     if not SHA256_RE.match(sha or ""):
         return [f"inputs_sha256 {sha!r} — нужно 64 знака 0-9a-f"]
     folder = inputs_folder(root, sha)
@@ -1046,4 +1090,6 @@ def inputs_problems(root: Path, sha: str, must: list[str]) -> list[str]:
             problems.append(f"{folder.name}/{rel}: хеш не совпадает с MANIFEST — копию правили после решения")
     listed = {rel for _, rel in entries}
     problems += [f"{rel}: нет в копии входов {folder.name}" for rel in must if rel not in listed]
+    problems += [f"{rel}: лишний файл в копии входов {folder.name} — не вход этой строки" for rel in sorted(listed)
+                 if rel not in must and rel not in may]
     return problems

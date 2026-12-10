@@ -8,18 +8,21 @@
 Pivot с G3 без урока создаёт шаблон DECISION.md, чтобы было что заполнить (не при --dry-run). Прошло — дописывает
 GATE_LOG.csv, обновляет IDEAS.csv, после Go создаёт файлы следующего гейта и пересобирает виды.
 Журнал v2 (ADR-055): в строке — кто решил (--decided-by; при --reviewer owner обязателен: owner — решил сам,
-agent:<имя> — поручил агенту), прогноз до исхода (--p-order: вероятность 0–1 события «деньги или подпись» к --p-by,
-по умолчанию +180 дней; у Resume нет) и sha256 входов; копия входов (карточка, гипотеза, доказательства) —
-01_BACKLOG/DECISION_INPUTS/<16 знаков хеша>/.
+agent:<имя> — поручил агенту), прогноз до исхода (--p-order: вероятность строго между 0 и 1 события «деньги или
+подпись» к --p-by, по умолчанию +180 дней, не дальше 730; закрытие до срока — «нет», ADR-056; у Resume, Kill, самой
+строки-события и строк после события прогноза нет) и sha256 входов; копия входов (карточка, гипотеза, доказательства)
+— 01_BACKLOG/DECISION_INPUTS/<16 знаков хеша>/.
 
 Usage:
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Go --route screen --reviewer agent:claude \
       --evidence 02_IDEAS/IDEA-005-pet-sitting-austin/00_CARD.md --p-order 0.05
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Kill --reviewer owner --decided-by agent:claude \
-      --evidence ... --note "владелец 2026-11-22: «реши сам»" --p-order 0.02
+      --evidence ... --note "владелец 2026-11-22: «реши сам»"
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Go --route interviews --k 16 --n 20 --reviewer owner \
-      --evidence 02_IDEAS/IDEA-005-pet-sitting-austin/03_CUSTOMER_DISCOVERY.md --note "владелец 2026-11-20: «да»"
-  python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Hold --review-by 2026-12-01 --reviewer agent:claude --note "ждём лицензию"
+      --decided-by owner --evidence 02_IDEAS/IDEA-005-pet-sitting-austin/03_CUSTOMER_DISCOVERY.md \
+      --note "владелец 2026-11-20: «да»" --p-order 0.1
+  python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Hold --review-by 2026-12-01 --reviewer agent:claude \
+      --note "ждём лицензию" --p-order 0.03
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Kill --reviewer agent:claude --evidence ... --note "K4: только SDVOSB"
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Resume --reviewer agent:claude
   --dry-run — только проверить. Исходы: Go Pivot Kill Inconclusive Hold; событие: Resume.
@@ -71,17 +74,26 @@ def check(repo: L.Repo, idea: dict, st: L.IdeaState, a, problems: list[str]) -> 
     elif not L.REVIEWER_RE.match(a.decided_by):
         problems.append("--decided-by: owner или agent:<имя>")
     elif a.reviewer != "owner" and a.decided_by != a.reviewer:
-        problems.append(f"--decided-by {a.decided_by} при --reviewer {a.reviewer}: решение владельца записывают с --reviewer owner")
-    if out != "Resume":     # прогноз — до исхода (ADR-055); Resume — событие, не решение
+        problems.append(f"--decided-by {a.decided_by} при --reviewer {a.reviewer}: агент записывает только своё решение; "
+                        "решение или поручение владельца записывают с --reviewer owner")
+    had = any(r["id"] == idea["id"] and L.is_money_event(r) for r in repo.log)
+    a.forecast = L.forecast_needed(g, had, f"G{n}", out, a.route or "")
+    if a.forecast:          # прогноз — до исхода, пока исход не известен (ADR-055, ADR-056)
         if a.p_order is None:
-            problems.append("--p-order: вероятность 0–1 события «деньги или подпись» (G3 paid, G4 payments / po) к --p-by, "
-                            "если вести идею по гейтам (ADR-055)")
-        elif not (math.isfinite(a.p_order) and 0 <= a.p_order <= 1):
-            problems.append(f"--p-order {a.p_order}: нужно число от 0 до 1")
+            problems.append("--p-order: вероятность события «деньги или подпись» (G3 paid, G4 payments / po) к --p-by, "
+                            "если вести идею по гейтам; закрытие идеи до срока — это «нет» (ADR-056)")
+        elif not (math.isfinite(a.p_order) and 0 < a.p_order < 1):
+            problems.append(f"--p-order {a.p_order}: нужно число строго между 0 и 1 (0 и 1 — уверенность, а не прогноз)")
+        last = (dt.date.fromisoformat(a.date) + dt.timedelta(days=L.FORECAST_MAX_DAYS)).isoformat()
         if a.p_by is None:
             a.p_by = (dt.date.fromisoformat(a.date) + dt.timedelta(days=L.FORECAST_DAYS)).isoformat()
-        if not (L.valid_date(a.p_by) and a.p_by > a.date):
-            problems.append(f"--p-by {a.p_by}: нужна дата YYYY-MM-DD позже даты решения")
+        if not (L.valid_date(a.p_by) and a.date < a.p_by <= last):
+            problems.append(f"--p-by {a.p_by}: нужна дата YYYY-MM-DD позже даты решения и не позже {last} "
+                            f"({L.FORECAST_MAX_DAYS} дней)")
+    elif a.p_order is not None or a.p_by is not None:
+        why = ("Resume — событие, а не решение" if out == "Resume" else "Kill закрывает идею — исход прогноза уже «нет»"
+               if out == "Kill" else "событие «деньги или подпись» уже записано — исход прогноза известен")
+        problems.append(f"--p-order / --p-by: у этой строки прогноза нет: {why} (ADR-056)")
     if st.state == "hold" and out not in ("Resume", "Kill", "Hold"):
         problems.append("идея на паузе: сначала --outcome Resume (или Kill / новый Hold)")
     if out == "Resume" and st.state != "hold":
@@ -203,8 +215,9 @@ def main(argv=None) -> int:
     root = Path(a.root)
     today = a.today or L.today_iso()
     a.date = a.date or today
-    a.evidence = [p.replace("\\", "/") for p in a.evidence]
+    a.evidence = [L.canonical_rel(root, p) for p in a.evidence]     # одна форма пути: копия входов не уйдёт за свою папку
     a.inputs = None
+    a.forecast = False
     try:
         gates = L.load_gates(root)
         with L.RegistryLock(root, gates):
@@ -245,8 +258,7 @@ def main(argv=None) -> int:
                        review_by=a.review_by or "" if a.outcome == "Hold" else "",
                        rollback_to=a.rollback_to or "" if a.outcome == "Pivot" else "", note=a.note,
                        decided_by=a.decided_by or "", inputs_sha256=hashlib.sha256(a.inputs[0]).hexdigest(),
-                       p_order="" if a.outcome == "Resume" or a.p_order is None else f"{a.p_order:g}",
-                       p_by="" if a.outcome == "Resume" else a.p_by or "")
+                       p_order=f"{a.p_order:g}" if a.forecast else "", p_by=a.p_by if a.forecast else "")
             if a.dry_run:
                 print("DRY-RUN, запись была бы такой:")
                 print(row)
