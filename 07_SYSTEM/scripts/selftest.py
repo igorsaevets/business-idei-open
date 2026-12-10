@@ -30,6 +30,7 @@ import argparse
 import contextlib
 import copy
 import csv
+import hashlib
 import io
 import os
 import re
@@ -50,7 +51,20 @@ import new_idea  # noqa: E402
 import score  # noqa: E402
 import gate  # noqa: E402
 
-TODAY = "2026-11-02"           # фиксированная «сегодня»: тест не краснеет сам через месяц
+
+def gate_main(argv):
+    """gate.py с прогнозом и «кто решил» по умолчанию (журнал v2, ADR-055): прежние случаи проверяют другие правила,
+    а новые поля — случаи run_journal_v2, они зовут gate.main напрямую."""
+    argv = list(argv)
+    val = lambda k: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else None
+    if val("--outcome") != "Resume" and "--p-order" not in argv:
+        argv += ["--p-order", "0.1"]
+    if val("--reviewer") == "owner" and "--decided-by" not in argv:
+        argv += ["--decided-by", "owner"]
+    return gate.main(argv)
+
+
+TODAY = "2026-11-02"          # фиксированная «сегодня»: тест не краснеет сам через месяц
 JUST = "синтетика: источник S-1"
 GOOD = {"value": "8", "speed": "7", "ceiling": "6", "channel": "7", "fit": "6", "edge": "5"}   # счёт 66, «?» = 0 (веса ADR-012)
 DATES = {1: "2026-09-02", 2: "2026-09-05", 3: "2026-09-10", 4: "2026-09-20", 5: "2026-10-05", 6: "2026-10-10"}
@@ -592,19 +606,19 @@ def run_writers(base: Path):
           m is not None and m.groups() == (a["score_lo"], a["score_hi"], a["unknowns"]),
           m.group(0) if m else "в документе нет строки «Счёт A–B, «?» = N»")
     ev = f"02_IDEAS/IDEA-005-pet-sitting-austin/00_CARD.md"
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "screen",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "screen",
                            "--reviewer", "agent:selftest", "--evidence", ev, "--date", "2026-10-31"])
     folder = L.idea_folder(root, g, a)
     made = all((folder / f).exists() for f in ["02_MARKET_RESEARCH.md", "04_COMPETITORS.md", "07_LEGAL_RISK.md"])
     check("gate: G1 Go записан, файлы G2 созданы", rc == 0 and made and len(L.Repo(root).log) == 1)
     log_before = (root / LOG_CSV).read_bytes()
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "desk",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "desk",
                            "--reviewer", "agent:selftest", "--evidence", ev, "--date", "2026-11-01"])
     check("gate: G2 Go с незаполненными файлами — отказ, журнал не тронут", rc == 2 and (root / LOG_CSV).read_bytes() == log_before)
     for f in ["02_MARKET_RESEARCH.md", "04_COMPETITORS.md", "07_LEGAL_RISK.md"]:
         p = folder / f
         p.write_text(p.read_text(encoding="utf-8") + "\nЗаполнено.\n", encoding="utf-8")
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "desk",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "desk",
                            "--reviewer", "agent:selftest", "--evidence", f"{folder.relative_to(root).as_posix()}/02_MARKET_RESEARCH.md",
                            "--date", "2026-11-01"])
     check("gate: G2 Go после заполнения — записан, файлы G3 созданы",
@@ -613,16 +627,16 @@ def run_writers(base: Path):
     for f in ["01_HYPOTHESIS.md", "03_CUSTOMER_DISCOVERY.md"]:
         p = folder / f
         p.write_text(p.read_text(encoding="utf-8") + "\nЗаполнено.\n" + (HYP_NUMS if f == L.HYP_FILE else ""), encoding="utf-8")
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "interviews", "--k", "16",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "interviews", "--k", "16",
                            "--n", "20", "--reviewer", "agent:selftest", "--evidence", disc, "--date", "2026-11-02"])
     check("gate: G3 Go от агента — отказ (решает владелец)", rc == 2)
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "interviews", "--k", "4",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "interviews", "--k", "4",
                            "--n", "10", "--reviewer", "owner", "--evidence", disc, "--note", "да", "--date", "2026-11-02"])
     check("gate: 4 «да» из 10 при X = 5 % — отказ (нижняя граница Wilson 16.8% < 20%)", rc == 2)
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Inconclusive", "--reviewer", "agent:selftest",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-005", "--outcome", "Inconclusive", "--reviewer", "agent:selftest",
                            "--evidence", disc, "--note", "6 из 10 — мало", "--date", "2026-11-02"])
     check("gate: Inconclusive от агента — записан", rc == 0 and L.Repo(root).log[-1]["outcome"] == "Inconclusive")
-    rc = quiet(gate.main, ["--root", r, "--idea", "IDEA-006", "--outcome", "Kill", "--reviewer", "agent:selftest",
+    rc = quiet(gate_main, ["--root", r, "--idea", "IDEA-006", "--outcome", "Kill", "--reviewer", "agent:selftest",
                            "--evidence", "02_IDEAS/IDEA-006-grey-arb/00_CARD.md", "--note", "K1", "--date", "2026-11-01"])
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -713,11 +727,11 @@ def run_versions(base: Path):
     write_gates(root, lambda x: with_history(x, "2026-11-01", TODAY))     # до вчера планка G1 50, с сегодня — текущая 60
     ev = f"{L.idea_folder(root, g, idea).relative_to(root).as_posix()}/00_CARD.md"
     go = ["--root", r, "--idea", "IDEA-005", "--outcome", "Go", "--route", "screen", "--reviewer", "agent:selftest", "--evidence", ev]
-    rc = q(gate.main, [*go, "--date", TODAY])
+    rc = q(gate_main, [*go, "--date", TODAY])
     check("gate: счёт 56.5 при текущей планке G1 60 — отказ", rc == 2)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        rc = gate.main([*go, "--date", "2026-11-01", "--today", TODAY])
+        rc = gate_main([*go, "--date", "2026-11-01", "--today", TODAY])
     text = out.getvalue()
     check("gate: тот же Go задним числом под прежней планкой 50 — отказ до записи (ADR-039)",
           rc == 2 and "задним числом" in text and "противоречивым" not in text and not L.Repo(root).log, text[-300:])
@@ -791,35 +805,35 @@ def run_refusals(base: Path):
     refused("new_idea: номер уже занят", new_idea.main, "--slug", "x", *ni, "--id", num_a)
     refused("new_idea: --adopt, а папки нет", new_idea.main, "--slug", "zeta", *ni, "--adopt", "--id", "900")
     go1 = lambda *extra, **kw: ga(a, "Go", "--route", "screen", *extra, **kw)
-    refused("G1 Go с незаполненной карточкой (6 «?»)", gate.main, *go1())
+    refused("G1 Go с незаполненной карточкой (6 «?»)", gate_main, *go1())
     card(a, vals=dict(GOOD, value="?", speed="?", ceiling="?", channel="?"))
-    refused("G1 Go при 4 «?» (допустимо 3)", gate.main, *go1())
+    refused("G1 Go при 4 «?» (допустимо 3)", gate_main, *go1())
     card(a, vals={k: "1" for k in GOOD})
-    refused("G1 Go при оптимистичном счёте 10 < 60", gate.main, *go1())
+    refused("G1 Go при оптимистичном счёте 10 < 60", gate_main, *go1())
     card(a, ko={"K4": "FAIL"})
-    refused("G1 Go при нокауте FAIL", gate.main, *go1())
-    refused("Hold при K4 = FAIL: по on_fail только Kill (V19)", gate.main,
+    refused("G1 Go при нокауте FAIL", gate_main, *go1())
+    refused("Hold при K4 = FAIL: по on_fail только Kill (V19)", gate_main,
             *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-11-20", f=None), why="on_fail")
     card(a)
-    refused("Go без маршрута", gate.main, *ga(a, "Go"))
-    refused("Go с маршрутом чужого гейта", gate.main, *ga(a, "Go", "--route", "desk"))
-    refused("reviewer не по формату", gate.main, *go1(reviewer="claude"))
-    refused("Go без доказательства", gate.main, *go1(f=None))
-    refused("доказательство — несуществующий файл", gate.main, *go1("--evidence", "02_IDEAS/nope.md", f=None))
-    refused("доказательство — папка", gate.main, *go1("--evidence", "02_IDEAS", f=None))
-    refused("доказательство вне проекта", gate.main, *go1("--evidence", "../outside.md", f=None))
-    refused("дата решения в будущем", gate.main, *go1(date="2026-12-31"))
-    refused("невозможная дата решения 2026-13-45", gate.main, *go1(date="2026-13-45"))
-    refused("дата решения раньше создания идеи", gate.main, *go1(date="2026-09-01"))
-    refused("Kill без причины", gate.main, *ga(a, "Kill"))
-    refused("Hold без даты пересмотра", gate.main, *ga(a, "Hold", "--note", "ждём", f=None))
-    refused("Hold с датой пересмотра не позже решения", gate.main, *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-10-02", f=None))
-    refused("Resume без Hold", gate.main, *ga(a, "Resume", f=None))
-    refused("Pivot с откатом выше пройденного гейта", gate.main, *ga(a, "Pivot", "--note", "x", "--rollback-to", "G3"))
-    refused("Pivot с несуществующим гейтом отката", gate.main, *ga(a, "Pivot", "--note", "x", "--rollback-to", "G9"))
+    refused("Go без маршрута", gate_main, *ga(a, "Go"))
+    refused("Go с маршрутом чужого гейта", gate_main, *ga(a, "Go", "--route", "desk"))
+    refused("reviewer не по формату", gate_main, *go1(reviewer="claude"))
+    refused("Go без доказательства", gate_main, *go1(f=None))
+    refused("доказательство — несуществующий файл", gate_main, *go1("--evidence", "02_IDEAS/nope.md", f=None))
+    refused("доказательство — папка", gate_main, *go1("--evidence", "02_IDEAS", f=None))
+    refused("доказательство вне проекта", gate_main, *go1("--evidence", "../outside.md", f=None))
+    refused("дата решения в будущем", gate_main, *go1(date="2026-12-31"))
+    refused("невозможная дата решения 2026-13-45", gate_main, *go1(date="2026-13-45"))
+    refused("дата решения раньше создания идеи", gate_main, *go1(date="2026-09-01"))
+    refused("Kill без причины", gate_main, *ga(a, "Kill"))
+    refused("Hold без даты пересмотра", gate_main, *ga(a, "Hold", "--note", "ждём", f=None))
+    refused("Hold с датой пересмотра не позже решения", gate_main, *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-10-02", f=None))
+    refused("Resume без Hold", gate_main, *ga(a, "Resume", f=None))
+    refused("Pivot с откатом выше пройденного гейта", gate_main, *ga(a, "Pivot", "--note", "x", "--rollback-to", "G3"))
+    refused("Pivot с несуществующим гейтом отката", gate_main, *ga(a, "Pivot", "--note", "x", "--rollback-to", "G9"))
     card(a, vals=dict(GOOD, value="11"))
-    refused("Go при ошибке в карточке (балл 11)", gate.main, *go1())
-    refused("Hold при ошибке в карточке (балл 11): её числа уходят в строку журнала (V3)", gate.main,
+    refused("Go при ошибке в карточке (балл 11)", gate_main, *go1())
+    refused("Hold при ошибке в карточке (балл 11): её числа уходят в строку журнала (V3)", gate_main,
             *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-11-20", f=None), why="00_CARD.md: value")
     before = state()
     rc = w(score.main, "--idea", a["id"])
@@ -832,41 +846,41 @@ def run_refusals(base: Path):
     before = state()
     rc = w(score.main, "--idea", a["id"])
     check("score.py без 00_CARD.md: код 1, REFUSED, реестр не тронут", rc == 1 and "REFUSED" in said[0] and state() == before, f"rc={rc}")
-    refused("Go без карточки 00_CARD.md", gate.main, *go1("--evidence", "01_BACKLOG/IDEAS.csv", f=None))
+    refused("Go без карточки 00_CARD.md", gate_main, *go1("--evidence", "01_BACKLOG/IDEAS.csv", f=None))
     cp.write_bytes(kept)
-    refused("решение по неизвестной идее", gate.main, "--idea", "IDEA-900", "--outcome", "Kill", "--reviewer", "agent:selftest", "--note", "x")
+    refused("решение по неизвестной идее", gate_main, "--idea", "IDEA-900", "--outcome", "Kill", "--reviewer", "agent:selftest", "--note", "x")
 
     blk = new("black-one", "black")
     card(blk)
-    refused("Go для black-идеи", gate.main, *ga(blk, "Go", "--route", "screen"))
-    ok("Kill black-идеи агентом на G1", gate.main, *ga(blk, "Kill", "--note", "black: не делаем"))
-    refused("решение по закрытой идее", gate.main, *ga(blk, "Hold", "--note", "x", "--review-by", "2026-11-20", f=None, date="2026-10-03"))
+    refused("Go для black-идеи", gate_main, *ga(blk, "Go", "--route", "screen"))
+    ok("Kill black-идеи агентом на G1", gate_main, *ga(blk, "Kill", "--note", "black: не делаем"))
+    refused("решение по закрытой идее", gate_main, *ga(blk, "Hold", "--note", "x", "--review-by", "2026-11-20", f=None, date="2026-10-03"))
 
-    refused("Hold с датой пересмотра, которая уже прошла", gate.main, *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-10-20", f=None))
-    ok("Hold агентом", gate.main, *ga(a, "Hold", "--note", "ждём ответ", "--review-by", "2026-11-20", f=None))
-    refused("Go во время паузы", gate.main, *go1(date="2026-10-03"))
+    refused("Hold с датой пересмотра, которая уже прошла", gate_main, *ga(a, "Hold", "--note", "ждём", "--review-by", "2026-10-20", f=None))
+    ok("Hold агентом", gate_main, *ga(a, "Hold", "--note", "ждём ответ", "--review-by", "2026-11-20", f=None))
+    refused("Go во время паузы", gate_main, *go1(date="2026-10-03"))
     card(a, ko={"K2": "FAIL"})
-    refused("Resume при K2 = FAIL: по on_fail только Kill / Hold (V19)", gate.main, *ga(a, "Resume", f=None, date="2026-10-03"),
+    refused("Resume при K2 = FAIL: по on_fail только Kill / Hold (V19)", gate_main, *ga(a, "Resume", f=None, date="2026-10-03"),
             why="on_fail")
     card(a)
-    ok("Resume", gate.main, *ga(a, "Resume", f=None, date="2026-10-03"))
-    ok("G1 Go", gate.main, *go1(date="2026-10-04"))
+    ok("Resume", gate_main, *ga(a, "Resume", f=None, date="2026-10-03"))
+    ok("G1 Go", gate_main, *go1(date="2026-10-04"))
     go2 = lambda: ga(a, "Go", "--route", "desk", date="2026-10-05", f="02_MARKET_RESEARCH.md")
-    refused("G2 Go с незаполненными файлами гейта", gate.main, *go2())
+    refused("G2 Go с незаполненными файлами гейта", gate_main, *go2())
     for f in G2F:
         fill(root, g, a, f)
     card(a, vals=dict(GOOD, ceiling="?", channel="?", fit="?"))
-    refused("G2 Go при 3 «?» и пессимистичном счёте 40.5 < 50", gate.main, *go2())
+    refused("G2 Go при 3 «?» и пессимистичном счёте 40.5 < 50", gate_main, *go2())
     card(a, ko={"K5": "OPEN"})
-    refused("G2 Go при нокауте OPEN (нужно PASS)", gate.main, *go2())
+    refused("G2 Go при нокауте OPEN (нужно PASS)", gate_main, *go2())
     card(a, vals=dict(GOOD, value="2", speed="2"))
-    refused("G2 Go при пессимистичном счёте 43.5 < 50 (без «?», edge 5)", gate.main, *go2())
+    refused("G2 Go при пессимистичном счёте 43.5 < 50 (без «?», edge 5)", gate_main, *go2())
     card(a, vals=dict(GOOD, edge="2"))
-    refused("G2 Go при edge 2 < 4 (больше 25 конкурентов, доминант или бесплатная замена)", gate.main, *go2())
+    refused("G2 Go при edge 2 < 4 (больше 25 конкурентов, доминант или бесплатная замена)", gate_main, *go2())
     card(a, vals=dict(GOOD, edge="?"))
-    refused("G2 Go при edge «?» (= 0: конкуренты не посчитаны)", gate.main, *go2())
+    refused("G2 Go при edge «?» (= 0: конкуренты не посчитаны)", gate_main, *go2())
     card(a)
-    ok("G2 Go", gate.main, *go2())
+    ok("G2 Go", gate_main, *go2())
 
     def hyp(idea, **nums):
         """Дописать числа гипотезы XYZ: скрипт берёт последнее заполненное значение каждого ключа."""
@@ -877,131 +891,131 @@ def run_refusals(base: Path):
         fill(root, g, a, f, nums=False)                    # 01_HYPOTHESIS.md пока без чисел XYZ
     g3 = lambda *extra, **kw: ga(a, *extra, date="2026-10-06", f=DISC, **kw)
     I10 = ("--route", "interviews", "--k", "10", "--n", "10")
-    refused("G3 interviews: в 01_HYPOTHESIS.md нет чисел XYZ", gate.main, *g3("Go", *I10, *OWN, reviewer="owner"))
+    refused("G3 interviews: в 01_HYPOTHESIS.md нет чисел XYZ", gate_main, *g3("Go", *I10, *OWN, reviewer="owner"))
     hyp(a, buyers_needed=2000, segment_size=1000)
-    refused("G3 interviews: buyers_needed > segment_size — не хватит всего сегмента", gate.main, *g3("Go", *I10, *OWN, reviewer="owner"))
+    refused("G3 interviews: buyers_needed > segment_size — не хватит всего сегмента", gate_main, *g3("Go", *I10, *OWN, reviewer="owner"))
     hyp(a, buyers_needed=400)                              # X = 40 % → при n = 10 нужно 8
-    refused("G3 interviews: 6 из 10 при X = 40 % (Wilson 31.3 % < 40 %)", gate.main,
+    refused("G3 interviews: 6 из 10 при X = 40 % (Wilson 31.3 % < 40 %)", gate_main,
             *g3("Go", "--route", "interviews", "--k", "6", "--n", "10", *OWN, reviewer="owner"))
     hyp(a, buyers_needed=50)                               # X = 5 % → планка 20 %
-    refused("G3 Go от агента (решает владелец)", gate.main, *g3("Go", *I10))
-    refused("G3 Go от имени владельца без его слов", gate.main, *g3("Go", *I10, reviewer="owner"))
-    refused("G3: 9 интервью — меньше минимума 10", gate.main, *g3("Go", "--route", "interviews", "--k", "9", "--n", "9", *OWN, reviewer="owner"))
-    refused("G3: k больше n", gate.main, *g3("Go", "--route", "interviews", "--k", "11", "--n", "10", *OWN, reviewer="owner"))
-    refused("G3: маршрут-доля без чисел", gate.main, *g3("Go", "--route", "interviews", *OWN, reviewer="owner"))
-    refused("G3 interviews: 4 из 10 при X = 5 % (Wilson 16.8 % < 20 %)", gate.main,
+    refused("G3 Go от агента (решает владелец)", gate_main, *g3("Go", *I10))
+    refused("G3 Go от имени владельца без его слов", gate_main, *g3("Go", *I10, reviewer="owner"))
+    refused("G3: 9 интервью — меньше минимума 10", gate_main, *g3("Go", "--route", "interviews", "--k", "9", "--n", "9", *OWN, reviewer="owner"))
+    refused("G3: k больше n", gate_main, *g3("Go", "--route", "interviews", "--k", "11", "--n", "10", *OWN, reviewer="owner"))
+    refused("G3: маршрут-доля без чисел", gate_main, *g3("Go", "--route", "interviews", *OWN, reviewer="owner"))
+    refused("G3 interviews: 4 из 10 при X = 5 % (Wilson 16.8 % < 20 %)", gate_main,
             *g3("Go", "--route", "interviews", "--k", "4", "--n", "10", *OWN, reviewer="owner"))
-    refused("G3: 2 оплаты — меньше 3", gate.main, *g3("Go", "--route", "paid", "--k", "2", *OWN, reviewer="owner"))
-    refused("G3 requests: 2 запроса из 10 — нужно k ≥ 3", gate.main,
+    refused("G3: 2 оплаты — меньше 3", gate_main, *g3("Go", "--route", "paid", "--k", "2", *OWN, reviewer="owner"))
+    refused("G3 requests: 2 запроса из 10 — нужно k ≥ 3", gate_main,
             *g3("Go", "--route", "requests", "--k", "2", "--n", "10", *OWN, reviewer="owner"))
-    refused("G3 requests: 3 из 300 — Wilson 0.34 % < 0.5 %", gate.main,
+    refused("G3 requests: 3 из 300 — Wilson 0.34 % < 0.5 %", gate_main,
             *g3("Go", "--route", "requests", "--k", "3", "--n", "300", *OWN, reviewer="owner"))
     pp_file = "07_EVIDENCE/2026-10-05-public-purchases.csv"
     pp_path = L.idea_folder(root, g, a) / pp_file
     pp = lambda k, f=pp_file: ga(a, "Go", "--route", "public_purchases", "--k", str(k), *OWN, reviewer="owner",
                                  date="2026-10-06", f=f)
     write_pp(pp_path, PP_GOOD)
-    refused("G3 public_purchases: среди доказательств нет таблицы .csv", gate.main, *pp(5, f=DISC))
-    refused("G3 public_purchases: нет target_price_usd в 01_HYPOTHESIS.md", gate.main, *pp(5))
+    refused("G3 public_purchases: среди доказательств нет таблицы .csv", gate_main, *pp(5, f=DISC))
+    refused("G3 public_purchases: нет target_price_usd в 01_HYPOTHESIS.md", gate_main, *pp(5))
     hyp(a, target_price_usd=100)
     write_pp(pp_path, [r[:5] + r[6:] for r in PP_GOOD], cols=[c for c in PP_COLS if c != "offers"])
-    refused("G3 public_purchases: в таблице не те колонки (нет offers)", gate.main, *pp(5))
+    refused("G3 public_purchases: в таблице не те колонки (нет offers)", gate_main, *pp(5))
     for why, row6 in PP_BAD.items():
         write_pp(pp_path, PP_GOOD + [row6])
-        refused(f"G3 public_purchases: {why} — строка не засчитана, k 6 ≠ пересчёту 5", gate.main, *pp(6))
+        refused(f"G3 public_purchases: {why} — строка не засчитана, k 6 ≠ пересчёту 5", gate_main, *pp(6))
     write_pp(pp_path, [r[:4] + [p] + r[5:] for r, p in zip(PP_GOOD, ["50", "60", "70", "80", "90"])])
-    refused("G3 public_purchases: медиана цены 70 < target_price_usd 100", gate.main, *pp(5))
+    refused("G3 public_purchases: медиана цены 70 < target_price_usd 100", gate_main, *pp(5))
     write_pp(pp_path, [r[:5] + [o] + r[6:] for r, o in zip(PP_GOOD, ["2", "1", "", "", ""])])
-    refused("G3 public_purchases: заявок известно у 2 покупок < 3", gate.main, *pp(5))
+    refused("G3 public_purchases: заявок известно у 2 покупок < 3", gate_main, *pp(5))
     write_pp(pp_path, [r[:5] + [o] + r[6:] for r, o in zip(PP_GOOD, ["4", "4", "5", "", ""])])
-    refused("G3 public_purchases: медиана заявок 4 > 3", gate.main, *pp(5))
+    refused("G3 public_purchases: медиана заявок 4 > 3", gate_main, *pp(5))
     write_pp(pp_path, PP_GOOD[:4] + [PP_GOOD[4][:4] + ["2 doors x $650"] + PP_GOOD[4][5:]])      # ADR-054, V5
-    refused("G3 public_purchases: цена «2 doors x $650» не засчитана — не одно число", gate.main, *pp(5),
+    refused("G3 public_purchases: цена «2 doors x $650» не засчитана — не одно число", gate_main, *pp(5),
             why="цена не одно число")
     write_pp(pp_path, [PP_GOOD[0]] * 5)
-    refused("G3 public_purchases: пять копий одной покупки — одна покупка", gate.main, *pp(5), why="повтор покупки")
+    refused("G3 public_purchases: пять копий одной покупки — одна покупка", gate_main, *pp(5), why="повтор покупки")
     write_pp(pp_path, PP_GOOD + [PP_GOOD[0][:5] + ["4"] + PP_GOOD[0][6:]])
-    refused("G3 public_purchases: одна покупка дважды с разным числом заявок — сверить с первоисточником", gate.main,
+    refused("G3 public_purchases: одна покупка дважды с разным числом заявок — сверить с первоисточником", gate_main,
             *pp(5), why="одна покупка, а заявок")
     write_pp(pp_path, PP_GOOD)
     pp2 = "07_EVIDENCE/2026-10-05-public-purchases-2.csv"
     write_pp(L.idea_folder(root, g, a) / pp2, PP_GOOD)
-    refused("G3 public_purchases: две таблицы .csv в доказательствах — считается одна", gate.main, *pp(5),
+    refused("G3 public_purchases: две таблицы .csv в доказательствах — считается одна", gate_main, *pp(5),
             "--evidence", f"02_IDEAS/{a['id']}-{a['slug']}/{pp2}", why="таблицы .csv")
     hyp(a, target_price_usd="2 doors x $650")
-    refused("G3 public_purchases: target_price_usd «2 doors x $650» — не число, планки нет", gate.main, *pp(5),
+    refused("G3 public_purchases: target_price_usd «2 doors x $650» — не число, планки нет", gate_main, *pp(5),
             why="нет target_price_usd")
     hyp(a, target_price_usd=100)
     pp_tb = lambda gg: next(r for r in gg["gates"]["G3"]["routes"] if r["id"] == "public_purchases")["table"]
     chain = ["Acme Hotels LLC", "ACME HOTELS, INC.", "acme hotels", "The Acme Hotels", "Acme  Hotels"]
     write_pp(pp_path, [r[:1] + [b] + r[2:] for r, b in zip(PP_GOOD, chain)])
     write_gates(root, lambda gg: (pp_tb(gg).update(buyers_min=2), gg)[1])
-    refused("G3 public_purchases: одна сеть под пятью написаниями — один покупатель < buyers_min 2", gate.main, *pp(5),
+    refused("G3 public_purchases: одна сеть под пятью написаниями — один покупатель < buyers_min 2", gate_main, *pp(5),
             why="разных покупателей 1")
     write_gates(root, lambda gg: (pp_tb(gg).pop("buyers_min"), gg)[1])
-    refused("G3 Pivot агентом (решает владелец)", gate.main, *g3("Pivot", "--note", "другой сегмент"))
-    refused("G3 Kill без урока в DECISION.md", gate.main, *g3("Kill", *OWN, reviewer="owner"))
+    refused("G3 Pivot агентом (решает владелец)", gate_main, *g3("Pivot", "--note", "другой сегмент"))
+    refused("G3 Kill без урока в DECISION.md", gate_main, *g3("Kill", *OWN, reviewer="owner"))
     check("после отказа в Kill на G3 создан шаблон DECISION.md", (L.idea_folder(root, g, a) / "DECISION.md").exists())
-    ok("Inconclusive №1", gate.main, *g3("Inconclusive", "--note", "мало интервью"))
-    ok("Inconclusive №2", gate.main, *g3("Inconclusive", "--note", "мало интервью"))
-    refused("третий Inconclusive подряд", gate.main, *g3("Inconclusive", "--note", "мало интервью"))
+    ok("Inconclusive №1", gate_main, *g3("Inconclusive", "--note", "мало интервью"))
+    ok("Inconclusive №2", gate_main, *g3("Inconclusive", "--note", "мало интервью"))
+    refused("третий Inconclusive подряд", gate_main, *g3("Inconclusive", "--note", "мало интервью"))
 
     bs = [new(f"beta-{i}") for i in range(5)]
     for b in bs:
         card(b)
-        ok(f"G1 Go {b['id']} (desk)", gate.main, *ga(b, "Go", "--route", "screen", date="2026-10-07"))
+        ok(f"G1 Go {b['id']} (desk)", gate_main, *ga(b, "Go", "--route", "screen", date="2026-10-07"))
     c = new("gamma")
     card(c)
-    refused("G1 Go при заполненном WIP desk (5/5)", gate.main, *ga(c, "Go", "--route", "screen", date="2026-10-07"))
+    refused("G1 Go при заполненном WIP desk (5/5)", gate_main, *ga(c, "Go", "--route", "screen", date="2026-10-07"))
     fill(root, g, a, "DECISION.md")
-    refused("Pivot с откатом в заполненную WIP-группу desk", gate.main,
+    refused("Pivot с откатом в заполненную WIP-группу desk", gate_main,
             *ga(a, "Pivot", "--rollback-to", "G1", *OWN, reviewer="owner", date="2026-10-08", f="DECISION.md"))
-    ok("G3 Go владельцем: 5 из 10 при X = 5 % (Wilson 23.7 % ≥ 20 %)", gate.main,
+    ok("G3 Go владельцем: 5 из 10 при X = 5 % (Wilson 23.7 % ≥ 20 %)", gate_main,
        *ga(a, "Go", "--route", "interviews", "--k", "5", "--n", "10", *OWN, reviewer="owner", date="2026-10-08", f=DISC))
 
     g4 = lambda *extra: ga(a, "Go", *extra, *OWN, reviewer="owner", date="2026-10-09", f="06_EXPERIMENTS/_README.md")
     P3 = ("--route", "payments", "--k", "3", "--n", "40")
-    refused("G4 Go без протокола эксперимента", gate.main, *g4(*P3))
+    refused("G4 Go без протокола эксперимента", gate_main, *g4(*P3))
     p = write_exp(root, g, a)
     p.write_text(p.read_text(encoding="utf-8").replace("- budget_usd: 150\n", "- budget_usd: TBD\n"), encoding="utf-8")
-    refused("G4 Go с неполным протоколом (бюджет не указан)", gate.main, *g4(*P3))
+    refused("G4 Go с неполным протоколом (бюджет не указан)", gate_main, *g4(*P3))
     p.write_text(p.read_text(encoding="utf-8").replace("- budget_usd: TBD\n", "- budget_usd: 1500\n"), encoding="utf-8")
-    refused("G4: протокол с budget_usd 1500 больше потолка G4 1000", gate.main, *g4(*P3))
+    refused("G4: протокол с budget_usd 1500 больше потолка G4 1000", gate_main, *g4(*P3))
     write_exp(root, g, a)
-    refused("G4: 0 заказов по маршруту po", gate.main, *g4("--route", "po", "--k", "0"))
-    refused("G4 payments: без n (знаменатель протокола)", gate.main, *g4("--route", "payments", "--k", "3"))
-    refused("G4 payments: n = 2 меньше k = 3", gate.main, *g4("--route", "payments", "--k", "3", "--n", "2"))
-    refused("G4: маршрута conversion больше нет (ADR-034)", gate.main, *g4("--route", "conversion", "--k", "8", "--n", "400"))
+    refused("G4: 0 заказов по маршруту po", gate_main, *g4("--route", "po", "--k", "0"))
+    refused("G4 payments: без n (знаменатель протокола)", gate_main, *g4("--route", "payments", "--k", "3"))
+    refused("G4 payments: n = 2 меньше k = 3", gate_main, *g4("--route", "payments", "--k", "3", "--n", "2"))
+    refused("G4: маршрута conversion больше нет (ADR-034)", gate_main, *g4("--route", "conversion", "--k", "8", "--n", "400"))
 
     b0 = bs[0]
     for f in G2F:
         fill(root, g, b0, f)
-    ok("G2 Go второй идеи", gate.main, *ga(b0, "Go", "--route", "desk", date="2026-10-09", f="02_MARKET_RESEARCH.md"))
+    ok("G2 Go второй идеи", gate_main, *ga(b0, "Go", "--route", "desk", date="2026-10-09", f="02_MARKET_RESEARCH.md"))
     for f in G3F:
         fill(root, g, b0, f)
     b3 = lambda **kw: ga(b0, "Go", "--route", "interviews", "--k", "9", "--n", "10", date="2026-10-10", f=DISC, **kw)
-    refused("G3 Go при занятом WIP validation (1/1)", gate.main, *b3(reviewer="owner"), *OWN)
+    refused("G3 Go при занятом WIP validation (1/1)", gate_main, *b3(reviewer="owner"), *OWN)
 
     card(bs[1], ko={"K2": "FAIL"})
-    ok("Hold идеи из desk при K2 = FAIL: on_fail допускает Hold", gate.main,
+    ok("Hold идеи из desk при K2 = FAIL: on_fail допускает Hold", gate_main,
        *ga(bs[1], "Hold", "--note", "пауза", "--review-by", "2026-11-20", f=None, date="2026-10-10"))
     card(bs[1])
-    ok("G1 Go в освободившееся место", gate.main, *ga(c, "Go", "--route", "screen", date="2026-10-10"))
+    ok("G1 Go в освободившееся место", gate_main, *ga(c, "Go", "--route", "screen", date="2026-10-10"))
     d = new("delta")
     card(d)
-    ok("G1 Go: desk снова 5/5", gate.main, *ga(d, "Go", "--route", "screen", date="2026-10-10"))
-    refused("Resume в заполненную WIP-группу", gate.main, *ga(bs[1], "Resume", f=None, date="2026-10-11"))
+    ok("G1 Go: desk снова 5/5", gate_main, *ga(d, "Go", "--route", "screen", date="2026-10-10"))
+    refused("Resume в заполненную WIP-группу", gate_main, *ga(bs[1], "Resume", f=None, date="2026-10-11"))
     with mutate(root, [LOG_CSV, "01_BACKLOG/IDEAS.md", "01_BACKLOG/PIPELINE.md"]):
         append(root, LOG_CSV, date="2026-10-11", id=d["id"], rev="1", gate="G2", outcome="Resume", reviewer="agent:selftest")
-        refused("решение, когда журнал по идее уже противоречив", gate.main,
+        refused("решение, когда журнал по идее уже противоречив", gate_main,
                 *ga(d, "Inconclusive", "--note", "мало данных", date="2026-10-12"))
 
-    tree = lambda: sorted(x.relative_to(root).as_posix() for x in (root / "02_IDEAS").rglob("*"))
+    tree = lambda: sorted(x.relative_to(root).as_posix() for d in ("02_IDEAS", L.INPUTS_REL) for x in (root / d).rglob("*"))
     before, files = state(), tree()
     orig = gate.check
     gate.check = lambda repo, idea, st, args, problems: st.passed + 1     # имитация дыры в предварительных проверках
     try:
-        rc = w(gate.main, *b3())                                          # G3 Go от агента при занятом WIP
+        rc = w(gate_main, *b3())                                          # G3 Go от агента при занятом WIP
     finally:
         gate.check = orig
     check("постусловие: запись, которую пропустили проверки, откатывается целиком (CSV, виды, созданные файлы)",
@@ -1010,7 +1024,7 @@ def run_refusals(base: Path):
         raise L.RegistryError("имитация: вид открыт другой программой")
 
     for name, fn, argv in (
-            ("gate.py", gate.main, ga(c, "Hold", "--note", "пауза", "--review-by", "2026-11-20", f=None, date="2026-10-12")),
+            ("gate.py", gate_main, ga(c, "Hold", "--note", "пауза", "--review-by", "2026-11-20", f=None, date="2026-10-12")),
             ("new_idea.py", new_idea.main, ["--slug", "omega", "--title", "omega", "--lane", "B2B", "--source", "selftest",
                                             "--date", "2026-10-12"])):
         before, files = state(), tree()
@@ -1024,6 +1038,154 @@ def run_refusals(base: Path):
               rc == 2 and state() == before and tree() == files, f"rc={rc}")
     end = V.run_checks(root, TODAY)
     check("отказы: в конце реестр без ошибок", not end.errors, str(end.errors[:3]))
+
+
+def run_journal_v2(base: Path):
+    """Журнал v2 (ADR-055): кто решил, прогноз до исхода, копия входов — отказы gate.py и дефекты validate.py."""
+    root = base / "journal_v2"
+    root.mkdir()
+    seed(root)
+    g = L.load_gates(root)
+    said = [""]
+
+    def w(fn, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fn(["--root", str(root), "--today", TODAY, *argv])
+        said[0] = buf.getvalue()
+        return rc
+
+    snaps = lambda: sorted(x.as_posix() for x in (root / L.INPUTS_REL).rglob("*")) if (root / L.INPUTS_REL).exists() else []
+    state = lambda: (L.snapshot(root, g), snaps())
+
+    def refused(name, *argv, why):
+        before = state()
+        rc = w(gate.main, *argv)
+        check(f"журнал v2, отказ: {name}", rc == 2 and state() == before and why in said[0] and "противоречивым" not in said[0],
+              f"rc={rc}; " + " | ".join(said[0].strip().splitlines()[-3:]))
+
+    def defect(name, code, txt, fn, rels=(LOG_CSV,)):
+        with mutate(root, list(rels)):
+            fn()
+            errs = V.run_checks(root, TODAY).errors
+        check(f"журнал v2, дефект «{name}» → {code}", any(c == code and txt in m for c, m in errs),
+              f"ошибки: {[(c, m[:90]) for c, m in errs][:4]}")
+
+    w(new_idea.main, "--slug", "vtwo", "--title", "vtwo", "--lane", "B2B", "--source", "selftest", "--date", "2026-10-01")
+    idea = L.Repo(root).ideas[-1]
+    rel = lambda f: f"02_IDEAS/{idea['id']}-{idea['slug']}/{f}"
+    set_card(root, g, idea, vals=GOOD, ko={})
+    w(score.main, "--idea", idea["id"])
+    go = ["--idea", idea["id"], "--outcome", "Go", "--route", "screen", "--reviewer", "agent:selftest",
+          "--date", "2026-10-02", "--evidence", rel("00_CARD.md")]
+    refused("Go без прогноза", *go, why="--p-order: вероятность")
+    refused("прогноз 1.5", *go, "--p-order", "1.5", why="--p-order 1.5: нужно число от 0 до 1")
+    refused("прогноз nan", *go, "--p-order", "nan", why="нужно число от 0 до 1")
+    refused("срок прогноза не позже даты решения", *go, "--p-order", "0.2", "--p-by", "2026-10-02", why="--p-by 2026-10-02")
+    refused("решение владельца при --reviewer агента", *go, "--p-order", "0.2", "--decided-by", "owner",
+            why="записывают с --reviewer owner")
+    big = root / rel("08_BIG.md")
+    big.write_bytes(b"x" * (L.INPUTS_MAX_BYTES + 1))
+    refused("входы решения больше предела", *go, "--p-order", "0.2", "--evidence", rel("08_BIG.md"), why="сводка, а не выгрузка")
+    big.unlink()
+
+    card0 = (root / rel("00_CARD.md")).read_bytes()
+    rc = w(gate.main, *go, "--p-order", "0.2")
+    r = rows(root, LOG_CSV)[-1]
+    snap = L.inputs_folder(root, r["inputs_sha256"] or "-")
+    man = (snap / L.INPUTS_MANIFEST).read_bytes() if (snap / L.INPUTS_MANIFEST).is_file() else b""
+    check("журнал v2: Go пишет кто решил, прогноз со сроком +180 дней и копию входов с хешами",
+          rc == 0 and r["decided_by"] == "agent:selftest" and r["p_order"] == "0.2" and r["p_by"] == "2027-03-31"
+          and hashlib.sha256(man).hexdigest() == r["inputs_sha256"] and (snap / rel("00_CARD.md")).read_bytes() == card0
+          and f"{hashlib.sha256(card0).hexdigest()}  {rel('00_CARD.md')}\n" in man.decode("utf-8"),
+          f"rc={rc}; {said[0].strip()[-200:]}")
+    set_card(root, g, idea, vals=dict(GOOD, edge="2"))         # карточку правят после решения
+    w(score.main, "--idea", idea["id"])
+    errs = V.run_checks(root, TODAY).errors
+    check("журнал v2: правка карточки после решения не ломает строку — её входы в копии", not errs, f"{errs[:3]}")
+    set_card(root, g, idea, vals=GOOD)
+    w(score.main, "--idea", idea["id"])
+
+    hold = ["--idea", idea["id"], "--outcome", "Hold", "--reviewer", "owner", "--note", "владелец 2026-10-03: «реши сам»",
+            "--review-by", "2026-11-20", "--date", "2026-10-03", "--p-order", "0.05"]
+    refused("--reviewer owner без --decided-by", *hold, why="--decided-by owner (решил сам)")
+    refused("--decided-by не по формату", *hold, "--decided-by", "claude", why="--decided-by: owner или agent:<имя>")
+    rc = w(gate.main, *hold, "--decided-by", "agent:selftest")
+    r = rows(root, LOG_CSV)[-1]
+    check("журнал v2: решение, порученное владельцем агенту, отличимо от решения владельца",
+          rc == 0 and r["reviewer"] == "owner" and r["decided_by"] == "agent:selftest", f"rc={rc}; {said[0].strip()[-200:]}")
+    rc = w(gate.main, "--idea", idea["id"], "--outcome", "Resume", "--reviewer", "agent:selftest", "--date", "2026-10-04")
+    r = rows(root, LOG_CSV)[-1]
+    check("журнал v2: Resume — событие: без прогноза, но с копией входов",
+          rc == 0 and r["p_order"] == r["p_by"] == "" and bool(L.SHA256_RE.match(r["inputs_sha256"])), f"rc={rc}")
+    for f in ("02_MARKET_RESEARCH.md", "04_COMPETITORS.md", "07_LEGAL_RISK.md"):
+        fill(root, g, idea, f)
+    rc = w(gate.main, "--idea", idea["id"], "--outcome", "Go", "--route", "desk", "--reviewer", "agent:selftest",
+           "--date", "2026-10-05", "--evidence", rel("02_MARKET_RESEARCH.md"), "--p-order", "0.1")
+    check("журнал v2: G2 Go принят", rc == 0, said[0].strip()[-200:])
+
+    is_go = lambda gn: (lambda r: r["gate"] == gn and r["outcome"] == "Go")
+    g1 = [x for x in rows(root, LOG_CSV) if is_go("G1")(x)][0]
+    s1 = L.inputs_folder(root, g1["inputs_sha256"])
+    s1rel = s1.relative_to(root).as_posix()
+    defect("копию карточки правили после решения", "INPUTS", "хеш не совпадает с MANIFEST",
+           lambda: (s1 / rel("00_CARD.md")).write_bytes(b"edge 10"), rels=[f"{s1rel}/{rel('00_CARD.md')}"])
+    defect("MANIFEST копии правили", "INPUTS", "хеш не равен inputs_sha256",
+           lambda: (s1 / L.INPUTS_MANIFEST).write_bytes(man + b"\n"), rels=[f"{s1rel}/{L.INPUTS_MANIFEST}"])
+    defect("файл копии удалён", "INPUTS", "нет файла копии",
+           lambda: (s1 / rel("00_CARD.md")).unlink(), rels=[f"{s1rel}/{rel('00_CARD.md')}"])
+    gone = s1.with_name(s1.name + "-x")
+    os.replace(s1, gone)
+    try:
+        errs = V.run_checks(root, TODAY).errors
+    finally:
+        os.replace(gone, s1)
+    check("журнал v2, дефект «нет папки копии входов» → INPUTS", any(c == "INPUTS" and "нет копии входов" in m for c, m in errs), f"{errs[:3]}")
+    defect("доказательства строки нет в копии", "INPUTS", "нет в копии входов",
+           lambda: edit(root, LOG_CSV, is_go("G1"), evidence=f"{rel('00_CARD.md')};{rel('02_MARKET_RESEARCH.md')}"))
+    defect("счёт строки не равен карточке из копии", "INPUTS", "счёт строки",
+           lambda: edit(root, LOG_CSV, is_go("G1"), score_lo="61"))
+    defect("прогноз nan", "FORECAST", "p_order", lambda: edit(root, LOG_CSV, is_go("G1"), p_order="nan"))
+    defect("прогноз 1.2", "FORECAST", "p_order", lambda: edit(root, LOG_CSV, is_go("G1"), p_order="1.2"))
+    defect("срок прогноза раньше решения", "FORECAST", "p_by", lambda: edit(root, LOG_CSV, is_go("G1"), p_by="2026-09-30"))
+    defect("решил владелец, а записал агент", "DECIDER", "decided_by owner", lambda: edit(root, LOG_CSV, is_go("G1"), decided_by="owner"))
+    defect("decided_by не по формату", "DECIDER", "нужно owner или agent", lambda: edit(root, LOG_CSV, is_go("G1"), decided_by="claude"))
+    defect("строка без полей v2 после строк v2", "SCHEMA", "нет полей журнала v2",
+           lambda: append(root, LOG_CSV, date="2026-10-06", id=idea["id"], rev="1", gate="G3", outcome="Hold",
+                          reviewer="agent:selftest", review_by="2026-11-20", note="без полей v2"))
+
+    def forged_edge():                  # копия входов, где у карточки edge 3: G2 desk требует ≥ 4
+        set_card(root, g, idea, vals=dict(GOOD, edge="3"))
+        m, files = L.inputs_manifest(root, [rel("00_CARD.md"), rel("02_MARKET_RESEARCH.md")])
+        sha, made, dirs = L.write_inputs(root, m, files)
+        forged.extend([made, dirs])
+        edit(root, LOG_CSV, is_go("G2"), inputs_sha256=sha)
+    forged: list = []
+    defect("в копии карточки edge 3 < 4 (criteria_min G2 — по копии, а не по сегодняшней карточке)", "THRESHOLD",
+           "карточка из копии входов", forged_edge, rels=[LOG_CSV, rel("00_CARD.md")])
+    if forged:
+        L.restore({}, forged[0], forged[1])
+
+    p = root / LOG_CSV
+    old = p.read_bytes()
+    try:
+        L.write_csv(p, L.LOG_COLS[:-len(L.LOG_V2_COLS)], [])
+        try:
+            L.read_csv(p, L.LOG_COLS)
+            msg = ""
+        except L.RegistryError as e:
+            msg = str(e)
+    finally:
+        p.write_bytes(old)
+    check("журнал старого формата (без колонок v2) → отказ с подсказкой", "старый формат" in msg and "ADR-055" in msg, msg[:120])
+    errs = V.run_checks(root, TODAY).errors
+    check("журнал v2: после всех дефектов проект снова чист", not errs, f"{errs[:3]}")
+    import calibrate_gates as CG
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = CG.selfcheck()
+    check("calibrate_gates: цензура, Brier против базовой частоты, «не откалибровано» (selfcheck)", rc == 0,
+          buf.getvalue().strip()[-200:])
 
 
 def run_opportunity(root: Path):
@@ -1074,7 +1236,7 @@ def run_git(base: Path):
     folder = L.idea_folder(root, g, idea).relative_to(root).as_posix()
     pp = f"{folder}/07_EVIDENCE/2026-10-01-public-purchases.csv"
     write_pp(root / pp, PP_GOOD)
-    rc = q(gate.main, "--idea", idea["id"], "--outcome", "Go", "--route", "screen", "--reviewer", "agent:selftest",
+    rc = q(gate_main, "--idea", idea["id"], "--outcome", "Go", "--route", "screen", "--reviewer", "agent:selftest",
            "--evidence", f"{folder}/00_CARD.md", "--evidence", pp, "--date", "2026-10-02")
     check("git: проект создан писателями (G1 Go с таблицей .csv среди доказательств)", rc == 0)
     names_rel = g["registry"]["private_names_file"]
@@ -1347,6 +1509,7 @@ def main(argv=None) -> int:
         run_writers(base)
         run_refusals(base)
         run_versions(base)
+        run_journal_v2(base)
         run_policy(root)
         run_opportunity(root)
         run_git(base)

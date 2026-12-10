@@ -7,10 +7,16 @@
 Не прошло — печатает причины и REFUSED; реестр, журнал и виды не меняются. Одно исключение: отказ в Kill или
 Pivot с G3 без урока создаёт шаблон DECISION.md, чтобы было что заполнить (не при --dry-run). Прошло — дописывает
 GATE_LOG.csv, обновляет IDEAS.csv, после Go создаёт файлы следующего гейта и пересобирает виды.
+Журнал v2 (ADR-055): в строке — кто решил (--decided-by; при --reviewer owner обязателен: owner — решил сам,
+agent:<имя> — поручил агенту), прогноз до исхода (--p-order: вероятность 0–1 события «деньги или подпись» к --p-by,
+по умолчанию +180 дней; у Resume нет) и sha256 входов; копия входов (карточка, гипотеза, доказательства) —
+01_BACKLOG/DECISION_INPUTS/<16 знаков хеша>/.
 
 Usage:
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Go --route screen --reviewer agent:claude \
-      --evidence 02_IDEAS/IDEA-005-pet-sitting-austin/00_CARD.md
+      --evidence 02_IDEAS/IDEA-005-pet-sitting-austin/00_CARD.md --p-order 0.05
+  python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Kill --reviewer owner --decided-by agent:claude \
+      --evidence ... --note "владелец 2026-11-22: «реши сам»" --p-order 0.02
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Go --route interviews --k 16 --n 20 --reviewer owner \
       --evidence 02_IDEAS/IDEA-005-pet-sitting-austin/03_CUSTOMER_DISCOVERY.md --note "владелец 2026-11-20: «да»"
   python 07_SYSTEM/scripts/gate.py --idea IDEA-005 --outcome Hold --review-by 2026-12-01 --reviewer agent:claude --note "ждём лицензию"
@@ -21,6 +27,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import hashlib
+import math
 import sys
 from pathlib import Path
 
@@ -54,6 +63,25 @@ def check(repo: L.Repo, idea: dict, st: L.IdeaState, a, problems: list[str]) -> 
         problems.append(f"{out} на G{n} решает владелец: --reviewer owner и его ответ дословно в --note")
     if a.reviewer == "owner" and not a.note.strip():
         problems.append("решение от имени владельца: его слова дословно и дата — в --note; без них это решение агента")
+    if a.decided_by is None and a.reviewer != "owner":
+        a.decided_by = a.reviewer                       # решение агента: решил тот, кто записал
+    elif a.decided_by is None:
+        problems.append("--reviewer owner: кто решил — --decided-by owner (решил сам) или --decided-by agent:<имя> "
+                        "(поручил агенту, его слова — в --note); ADR-055")
+    elif not L.REVIEWER_RE.match(a.decided_by):
+        problems.append("--decided-by: owner или agent:<имя>")
+    elif a.reviewer != "owner" and a.decided_by != a.reviewer:
+        problems.append(f"--decided-by {a.decided_by} при --reviewer {a.reviewer}: решение владельца записывают с --reviewer owner")
+    if out != "Resume":     # прогноз — до исхода (ADR-055); Resume — событие, не решение
+        if a.p_order is None:
+            problems.append("--p-order: вероятность 0–1 события «деньги или подпись» (G3 paid, G4 payments / po) к --p-by, "
+                            "если вести идею по гейтам (ADR-055)")
+        elif not (math.isfinite(a.p_order) and 0 <= a.p_order <= 1):
+            problems.append(f"--p-order {a.p_order}: нужно число от 0 до 1")
+        if a.p_by is None:
+            a.p_by = (dt.date.fromisoformat(a.date) + dt.timedelta(days=L.FORECAST_DAYS)).isoformat()
+        if not (L.valid_date(a.p_by) and a.p_by > a.date):
+            problems.append(f"--p-by {a.p_by}: нужна дата YYYY-MM-DD позже даты решения")
     if st.state == "hold" and out not in ("Resume", "Kill", "Hold"):
         problems.append("идея на паузе: сначала --outcome Resume (или Kill / новый Hold)")
     if out == "Resume" and st.state != "hold":
@@ -155,6 +183,9 @@ def main(argv=None) -> int:
     ap.add_argument("--idea", required=True)
     ap.add_argument("--outcome", required=True, choices=["Go", "Pivot", "Kill", "Inconclusive", "Hold", "Resume"])
     ap.add_argument("--reviewer", required=True, help="owner или agent:<имя>")
+    ap.add_argument("--decided-by", help="кто решил: owner или agent:<имя>; при --reviewer owner обязателен (поручение агенту — agent:<имя>)")
+    ap.add_argument("--p-order", type=float, help="прогноз: вероятность 0–1 события «деньги или подпись» к --p-by (кроме Resume)")
+    ap.add_argument("--p-by", help=f"срок прогноза YYYY-MM-DD (по умолчанию дата решения + {L.FORECAST_DAYS} дней)")
     ap.add_argument("--route", help="маршрут к Go из GATES.yaml (screen, desk, interviews, paid, ...)")
     ap.add_argument("--k", type=int, help="числитель: «да» / запросы цены / публичные покупки / оплаты / заказы")
     ap.add_argument("--n", type=int, help="знаменатель: интервью / получившие предложение / знаменатель протокола G4")
@@ -173,6 +204,7 @@ def main(argv=None) -> int:
     today = a.today or L.today_iso()
     a.date = a.date or today
     a.evidence = [p.replace("\\", "/") for p in a.evidence]
+    a.inputs = None
     try:
         gates = L.load_gates(root)
         with L.RegistryLock(root, gates):
@@ -193,6 +225,11 @@ def main(argv=None) -> int:
             n = st.passed + 1
             if not problems:
                 n = check(repo, idea, st, a, problems)
+            if not problems:    # снимок входов: карточка, гипотеза, доказательства — байты и хеш (журнал v2, ADR-055)
+                try:
+                    a.inputs = L.inputs_manifest(root, L.decision_inputs(root, repo.gates, idea, a.evidence))
+                except L.RegistryError as e:
+                    problems.append(str(e))
             if problems:
                 for p in problems:
                     print(f"ERR: {p}")
@@ -206,7 +243,10 @@ def main(argv=None) -> int:
                        score_lo=idea["score_lo"], score_hi=idea["score_hi"], unknowns=idea["unknowns"],
                        knockout=idea["knockout"], reviewer=a.reviewer, evidence=";".join(a.evidence),
                        review_by=a.review_by or "" if a.outcome == "Hold" else "",
-                       rollback_to=a.rollback_to or "" if a.outcome == "Pivot" else "", note=a.note)
+                       rollback_to=a.rollback_to or "" if a.outcome == "Pivot" else "", note=a.note,
+                       decided_by=a.decided_by or "", inputs_sha256=hashlib.sha256(a.inputs[0]).hexdigest(),
+                       p_order="" if a.outcome == "Resume" or a.p_order is None else f"{a.p_order:g}",
+                       p_by="" if a.outcome == "Resume" else a.p_by or "")
             if a.dry_run:
                 print("DRY-RUN, запись была бы такой:")
                 print(row)
@@ -222,7 +262,9 @@ def main(argv=None) -> int:
                 "Kill": "—", "Hold": f"пауза до {a.review_by}", "Resume": f"G{n}: продолжить",
                 "Pivot": f"G{n} заново с ревизией {st.rev + 1}", "Inconclusive": f"G{n}: следующий тест",
             }[a.outcome]
+            copied, copied_dirs = [], []        # копия входов, созданная этой записью: при откате — удалить
             try:
+                _, copied, copied_dirs = L.write_inputs(root, *a.inputs)
                 repo.log.append(row)
                 if a.outcome == "Pivot":
                     idea["rev"] = str(st.rev + 1)
@@ -230,7 +272,7 @@ def main(argv=None) -> int:
                 idea["next_action"] = L.one_line(a.next_action or default_next)
                 repo.save()
             except Exception as e:  # noqa: BLE001 — сбой посреди записи (файл занят, диск): строка не должна остаться
-                L.restore(snap, [folder / f for f in made], new_dirs)
+                L.restore(snap, [folder / f for f in made] + copied, new_dirs + copied_dirs)
                 print(f"ERR: запись не удалась: {type(e).__name__}: {e}")
                 print("REFUSED: всё возвращено как было")
                 return 2
@@ -238,7 +280,7 @@ def main(argv=None) -> int:
             # возвращаем всё как было, а не оставляем журнал, который придётся править руками.
             new, after = V.regressions(root, today, before)
             if new:
-                L.restore(snap, [folder / f for f in made], new_dirs)
+                L.restore(snap, [folder / f for f in made] + copied, new_dirs + copied_dirs)
                 for code, msg in new:
                     print(f"ERR: [{code}] {msg}")
                 print("REFUSED: запись сделала бы реестр противоречивым — всё возвращено как было")

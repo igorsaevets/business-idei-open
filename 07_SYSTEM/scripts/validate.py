@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import math
 import re
 import subprocess
@@ -245,9 +246,44 @@ def check_ideas(c: Ctx):
             c.E("SCHEMA", f"{loc}: knockout {i['knockout']!r}")
 
 
+def inputs_root(c: Ctx, r: dict) -> Path | None:
+    """Папка копии входов строки v2, если она цела (MANIFEST есть, его хеш = inputs_sha256); иначе None —
+    поломку копии сообщает check_v2_row (ADR-055)."""
+    sha = r.get("inputs_sha256") or ""
+    if not L.SHA256_RE.match(sha):
+        return None
+    folder = L.inputs_folder(c.root, sha)
+    man = folder / L.INPUTS_MANIFEST
+    return folder if man.is_file() and hashlib.sha256(man.read_bytes()).hexdigest() == sha else None
+
+
+def check_v2_row(c: Ctx, r: dict, loc: str, idea: dict):
+    """Строка журнала v2 (ADR-055): кто решил, прогноз до исхода, копия входов."""
+    who = r["decided_by"]
+    if not L.REVIEWER_RE.match(who):
+        c.E("DECIDER", f"{loc}: decided_by {who!r} — нужно owner или agent:<имя>")
+    elif r["reviewer"] != "owner" and who != r["reviewer"]:
+        c.E("DECIDER", f"{loc}: decided_by {who} при reviewer {r['reviewer']}: решение владельца записывают с reviewer owner")
+    if r["outcome"] in c.g["outcomes"]:          # решение, а не событие (Resume)
+        p = _f(r["p_order"])
+        if p is None or not 0 <= p <= 1:
+            c.E("FORECAST", f"{loc}: p_order {r['p_order']!r} — нужна вероятность 0–1, записанная до исхода")
+        if not (L.valid_date(r["p_by"]) and r["p_by"] > r["date"]):
+            c.E("FORECAST", f"{loc}: p_by {r['p_by']!r} — нужна дата YYYY-MM-DD позже даты решения")
+    if not (c.root / L.INPUTS_REL).is_dir():
+        c.W("INPUTS", f"{loc}: нет папки {L.INPUTS_REL} (публичная копия?) — хеши копии входов не проверены")
+        return
+    folder = L.idea_folder(c.root, c.g, idea).relative_to(c.root).as_posix()
+    must = [f"{folder}/00_CARD.md", *(p.strip().replace("\\", "/") for p in r["evidence"].split(";") if p.strip())]
+    for p in L.inputs_problems(c.root, r["inputs_sha256"], must):
+        c.E("INPUTS", f"{loc}: {p}")
+
+
 def check_go_row(c: Ctx, r: dict, n: int, spec: dict, loc: str, idea: dict, ver: int | None = None):
-    """spec — гейт по версии порогов на дату решения (ideas_lib.gate_spec_on, ADR-039)."""
+    """spec — гейт по версии порогов на дату решения (ideas_lib.gate_spec_on, ADR-039). Строку v2 сверяет
+    по копии входов (ADR-055): карточка и гипотеза — на день решения, а не сегодняшние."""
     vt = f"пороги v{ver}" if ver is not None else "пороги"
+    snap = inputs_root(c, r)
     routes = {x["id"]: x for x in spec.get("routes", [])}
     rt = routes.get(r["route"])
     if rt is None:
@@ -267,10 +303,18 @@ def check_go_row(c: Ctx, r: dict, n: int, spec: dict, loc: str, idea: dict, ver:
             c.E("THRESHOLD", f"{loc}: G{n} {rt['id']} ({vt}): пессимистичный счёт {lo:g} < {rt['score_lo_min']}")
         if "unknown_max" in rt and unk > int(rt["unknown_max"]):
             c.E("THRESHOLD", f"{loc}: G{n} {rt['id']} ({vt}): «?» = {unk} > {rt['unknown_max']}")
-        # criteria_min (G2 edge ≥ 4) здесь не перепроверяем: баллов критериев в журнале нет, а карточку правят после решения
+        card = L.read_card(snap, c.g, idea) if snap is not None else None
+        if card is not None:        # без копии (строки до v2) criteria_min не перепроверить: карточку правят после решения
+            got: dict = {}
+            L.apply_card(got, card)
+            keys = ("score_lo", "score_hi", "unknowns", "knockout")
+            if any(got[k] != r[k] for k in keys):
+                c.E("INPUTS", f"{loc}: счёт строки {[r[k] for k in keys]} ≠ карточке из копии входов {[got[k] for k in keys]}")
+            for p in L.criteria_min_problems(card, rt, c.g):
+                c.E("THRESHOLD", f"{loc}: G{n} {rt['id']} ({vt}, карточка из копии входов): {p}")
     elif t in ("proportion", "count"):
         ev = [p.strip().replace("\\", "/") for p in r["evidence"].split(";") if p.strip()]
-        for p in L.route_problems(c.root, c.g, idea, rt, _i(r["k"]), _i(r["n"]), ev, r["date"]):
+        for p in L.route_problems(snap or c.root, c.g, idea, rt, _i(r["k"]), _i(r["n"]), ev, r["date"]):
             c.E("THRESHOLD", f"{loc}: G{n} {rt['id']} ({vt}): {p}")
 
 
@@ -280,6 +324,7 @@ def check_log(c: Ctx):
     allowed = set(g["outcomes"]) | set(g.get("events", {}))
     rootr = c.root.resolve()
     last: dict[str, str] = {}
+    v2_from = None          # первая строка журнала v2: все строки после неё — тоже v2 (ADR-055)
     for r in c.log:
         loc = f"GATE_LOG.csv:{r['_line']}"
         idea = by_id.get(r["id"])
@@ -306,6 +351,11 @@ def check_log(c: Ctx):
         for col in ("unknowns", "k", "n"):
             if r[col] and (_i(r[col]) is None or _i(r[col]) < 0):
                 c.E("SCHEMA", f"{loc}: {col} {r[col]!r} — нужно целое ≥ 0")
+        if any(r[k] for k in L.LOG_V2_COLS):
+            v2_from = v2_from or loc
+            check_v2_row(c, r, loc, idea)
+        elif v2_from:
+            c.E("SCHEMA", f"{loc}: нет полей журнала v2 ({', '.join(L.LOG_V2_COLS)}), а строки v2 идут с {v2_from} (ADR-055)")
         try:
             n = L.gate_num(r["gate"])
         except ValueError as e:

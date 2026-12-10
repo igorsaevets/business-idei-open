@@ -9,7 +9,7 @@
 3. Заполните карточку: §1–§3 коротко; §4 нокауты K1–K5 (PASS / OPEN / FAIL и обоснование); §5 рубрика (0–10 или «?»; у каждого балла — обоснование с источником).
 4. `python 07_SYSTEM/scripts/score.py --idea IDEA-NNN` — счёт-диапазон попадёт в реестр.
 5. Решение G1 «Отбор» (решает агент):
-   `python 07_SYSTEM/scripts/gate.py --idea IDEA-NNN --outcome Go --route screen --reviewer agent:<имя> --evidence 02_IDEAS/IDEA-NNN-<slug>/00_CARD.md`
+   `python 07_SYSTEM/scripts/gate.py --idea IDEA-NNN --outcome Go --route screen --reviewer agent:<имя> --evidence 02_IDEAS/IDEA-NNN-<slug>/00_CARD.md --p-order <0–1>` — прогноз до исхода: вероятность события «деньги или подпись» к сроку (по умолчанию +180 дней, ADR-055)
    либо `--outcome Kill --note "..."`, либо `--outcome Hold --review-by YYYY-MM-DD --note "..."`.
 6. `python 07_SYSTEM/scripts/validate.py` → `VERDICT: OK`, затем коммит.
 

@@ -19,6 +19,10 @@ venv/
 !01_BACKLOG/IDEAS.csv
 # журнал решений по гейтам — источник истины, как и реестр (ADR-009); до 2026-11-16 его скрывало правило *.csv
 !01_BACKLOG/GATE_LOG.csv
+# копии входов решений (журнал v2, ADR-055): доказательство бывает .csv — без исключения *.csv скрыл бы копию (E-895)
+!01_BACKLOG/DECISION_INPUTS/**
+# учёт затрат по промптам и идеям (ADR-055)
+!01_BACKLOG/COST_LOG.csv
 # малые сводки-доказательства для чисел в LENSES (крупные выгрузки по-прежнему не коммитим)
 !03_RESEARCH/DEMAND_RADAR/data/atlassian_dc_gap_2026-11-16.csv
 !03_RESEARCH/DEMAND_RADAR/data/cms_lsc_tags_2026-11-16.csv

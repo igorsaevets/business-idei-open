@@ -12,6 +12,7 @@ from __future__ import annotations
 import calendar
 import csv
 import datetime as dt
+import hashlib
 import io
 import math
 import os
@@ -33,8 +34,15 @@ GATES_REL = "00_META/GATES.yaml"
 
 IDEA_COLS = ["id", "slug", "title", "type", "lane", "source", "created", "owner", "rev",
              "parent", "score_lo", "score_hi", "unknowns", "knockout", "next_action", "notes"]
+LOG_V2_COLS = ["decided_by", "inputs_sha256", "p_order", "p_by"]   # журнал v2 (ADR-055): кто решил, снимок входов, прогноз
 LOG_COLS = ["date", "id", "rev", "gate", "outcome", "route", "k", "n", "score_lo", "score_hi",
-            "unknowns", "knockout", "reviewer", "evidence", "review_by", "rollback_to", "note"]
+            "unknowns", "knockout", "reviewer", "evidence", "review_by", "rollback_to", "note", *LOG_V2_COLS]
+INPUTS_REL = "01_BACKLOG/DECISION_INPUTS"     # копии входов решения: <первые 16 знаков inputs_sha256>/MANIFEST.sha256 + файлы
+INPUTS_MANIFEST = "MANIFEST.sha256"
+INPUTS_MAX_BYTES = 5_000_000                  # входы одного решения; больше — доказательство не того размера (сводка, не выгрузка)
+FORECAST_DAYS = 180                           # срок прогноза по умолчанию (gate.py --p-by)
+EVENT_ROUTES = {("G3", "paid"), ("G4", "payments"), ("G4", "po")}   # событие прогноза: деньги или подпись (D5)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 KO_KEYS = ["K1", "K2", "K3", "K4", "K5"]
 KO_VALUES = ("PASS", "OPEN", "FAIL")
 EXP_KEYS = ["registered_at", "hypothesis", "segment", "channel", "denominator",
@@ -130,8 +138,11 @@ def read_csv(path: Path, cols: list[str]) -> list[dict]:
     text = path.read_text(encoding="utf-8-sig")
     rdr = csv.DictReader(io.StringIO(text))
     if rdr.fieldnames != cols:
-        raise RegistryError(f"{path.name}: колонки {rdr.fieldnames} ≠ {cols} "
-                            "(Excel с русской локалью сохраняет через «;» — правьте скриптами)")
+        old = rdr.fieldnames and len(rdr.fieldnames) < len(cols) and rdr.fieldnames == cols[:len(rdr.fieldnames)]
+        raise RegistryError(f"{path.name}: колонки {rdr.fieldnames} ≠ {cols} " + (
+            f"(старый формат: нет колонок {', '.join(cols[len(rdr.fieldnames):])} — журнал v2, ADR-055; "
+            "старые строки получают пустые значения в новых колонках, сами строки не меняются)" if old else
+            "(Excel с русской локалью сохраняет через «;» — правьте скриптами)"))
     rows = []
     for r in rdr:
         if None in r:
@@ -942,3 +953,97 @@ def restore(snap: dict[Path, bytes | None], created: list[Path] = (), new_dirs: 
             d.rmdir()               # только пустую: чужое не трогаем
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------- decision inputs (журнал v2, ADR-055)
+def decision_inputs(root: Path, gates: dict, idea: dict, evidence: list[str]) -> list[str]:
+    """Входы решения: карточка, гипотеза (если есть) и доказательства — пути от корня проекта, без повторов, по порядку."""
+    folder = idea_folder(root, gates, idea).relative_to(Path(root)).as_posix()
+    rels = [f"{folder}/00_CARD.md"]
+    if (Path(root) / folder / HYP_FILE).is_file():
+        rels.append(f"{folder}/{HYP_FILE}")
+    rels += [p.strip().replace("\\", "/") for p in evidence if p.strip()]
+    return sorted(set(rels))
+
+
+def inputs_manifest(root: Path, rels: list[str]) -> tuple[bytes, dict[str, bytes]]:
+    """MANIFEST входов (строка «<sha256>  <путь>» на файл, по порядку путей) и байты файлов. Файла нет — пропуск:
+    об этом уже говорят проверки карточки и evidence (второй отказ скрыл бы их от тестов, E-886).
+    Всё вместе больше INPUTS_MAX_BYTES — RegistryError."""
+    rootr = Path(root).resolve()
+    files: dict[str, bytes] = {}
+    for rel in rels:
+        p = (rootr / rel).resolve()
+        if p.is_relative_to(rootr) and p.is_file():
+            files[rel] = p.read_bytes()
+    total = sum(len(b) for b in files.values())
+    if total > INPUTS_MAX_BYTES:
+        raise RegistryError(f"входы решения — {total:,} байт > {INPUTS_MAX_BYTES:,}: доказательство — сводка, а не выгрузка")
+    text = "".join(f"{hashlib.sha256(files[r]).hexdigest()}  {r}\n" for r in sorted(files))
+    return text.encode("utf-8"), files
+
+
+def inputs_folder(root: Path, sha: str) -> Path:
+    return Path(root) / INPUTS_REL / sha[:16]
+
+
+def write_inputs(root: Path, manifest: bytes, files: dict[str, bytes]) -> tuple[str, list[Path], list[Path]]:
+    """Копия входов: папка повторяет пути проекта, MANIFEST пишется последним. Те же входы — та же папка, она уже есть.
+    Возвращает (inputs_sha256, созданные файлы, созданные папки) — для отката (restore)."""
+    sha = hashlib.sha256(manifest).hexdigest()
+    folder = inputs_folder(root, sha)
+    man = folder / INPUTS_MANIFEST
+    if man.is_file():
+        if man.read_bytes() != manifest:
+            raise RegistryError(f"{folder.name}/{INPUTS_MANIFEST}: другой MANIFEST с тем же началом хеша — копию не перезаписываю")
+        return sha, [], []
+    created: list[Path] = []
+    new_dirs: list[Path] = []
+    for rel, data in [*sorted(files.items()), (INPUTS_MANIFEST, manifest)]:
+        p = folder / rel
+        d = p.parent
+        while not d.exists():
+            new_dirs.append(d)
+            d = d.parent
+        p.parent.mkdir(parents=True, exist_ok=True)
+        retry(lambda p=p, data=data: p.write_bytes(data))
+        created.append(p)
+    return sha, created, new_dirs
+
+
+def read_manifest(data: bytes) -> list[tuple[str, str]] | None:
+    """[(sha256, путь)] из MANIFEST; None — строка не в формате «<sha256>  <путь>» или путь с «..»."""
+    out = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        m = re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line)
+        if not m or ".." in m.group(2).split("/") or m.group(2).startswith("/"):
+            return None
+        out.append((m.group(1), m.group(2)))
+    return out
+
+
+def inputs_problems(root: Path, sha: str, must: list[str]) -> list[str]:
+    """Копия входов строки журнала цела: MANIFEST есть, его хеш = inputs_sha256, у каждого файла хеш из MANIFEST,
+    в копии есть must (карточка идеи и доказательства строки)."""
+    if not SHA256_RE.match(sha or ""):
+        return [f"inputs_sha256 {sha!r} — нужно 64 знака 0-9a-f"]
+    folder = inputs_folder(root, sha)
+    man = folder / INPUTS_MANIFEST
+    if not man.is_file():
+        return [f"нет копии входов {INPUTS_REL}/{folder.name}/{INPUTS_MANIFEST}"]
+    data = man.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha:
+        return [f"{folder.name}/{INPUTS_MANIFEST}: хеш не равен inputs_sha256 — копию правили после решения"]
+    entries = read_manifest(data)
+    if entries is None:
+        return [f"{folder.name}/{INPUTS_MANIFEST}: строка не в формате «<sha256>  <путь>»"]
+    problems = []
+    for h, rel in entries:
+        p = folder / rel
+        if not p.is_file():
+            problems.append(f"{folder.name}/{rel}: нет файла копии")
+        elif hashlib.sha256(p.read_bytes()).hexdigest() != h:
+            problems.append(f"{folder.name}/{rel}: хеш не совпадает с MANIFEST — копию правили после решения")
+    listed = {rel for _, rel in entries}
+    problems += [f"{rel}: нет в копии входов {folder.name}" for rel in must if rel not in listed]
+    return problems

@@ -1,0 +1,3 @@
+# Копии входов решений хранятся байт в байт: их sha256 записан в журнале (GATE_LOG.csv, ADR-055).
+# Без -text git с core.autocrlf=true менял бы концы строк при выгрузке, и хеш копии не совпал бы.
+01_BACKLOG/DECISION_INPUTS/** -text
