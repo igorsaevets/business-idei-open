@@ -1,0 +1,23 @@
+firm,in_chao2_19,domain,probe_2026_12_11,nspire_mentions_home,status_2026_11_24,verdict_2026_12_11,how_checked
+NSPIRE Experts,yes,nspireexperts.com,200,64,alive,alive_nspire,HTTP GET home page (site_alive.py)
+REAC NSPIRE Consulting (with REAC Nspire Pros),yes,reacnspirepros.com; reacnspireconsulting.com,200; 200,22; 43,alive,alive_nspire,HTTP GET home page (site_alive.py)
+NFCF,yes,nfcfllc.com,200,0,alive (prices Jan-Jul 2025),alive_unclear,HTTP GET home page: no NSPIRE word on it; service pages not opened
+US Housing Consultants,yes,us-hc.com,200,29,alive,alive_nspire,HTTP GET home page (site_alive.py)
+Altus Compliance,yes,altuscompliance.com,200,6,alive (core: LIHTC file compliance),alive_nspire,HTTP GET home page (site_alive.py)
+CodeSure,yes,codesureconsulting.com,200,31,domain not found,alive_nspire,Tavily by name 2026-12-11 (page on NSPIRE mock inspections) + HTTP GET home page
+Kendra REAC,yes,reacnspire.com,200,101,alive,alive_nspire,HTTP GET home page (site_alive.py)
+McCright,yes,mccright.com,200,4,domain not found,alive_nspire,Tavily by name 2026-12-11 (page NSPIRE Inspection Services and Audit Assistance) + HTTP GET home page
+Gotham,yes,,,,domain not found,not_found,Tavily by name 2026-12-11: no NSPIRE firm of that name in 5 results
+The Inspection Group,yes,theinspectiongroup.com,200,22,alive,alive_nspire,HTTP GET home page (site_alive.py)
+Clarendon,yes,clarendon.squarespace.com,200,4,alive,alive_nspire,HTTP GET home page (site_alive.py)
+REAC Ready,yes,,,,domain not found,not_found,Tavily by name 2026-12-11: no firm of that name in 5 results
+Nspire Ready Group,yes,nspireready.com,200 (empty page: 0 words and no title),0,GoDaddy placeholder,dead,HTTP GET home page (site_alive.py)
+Moran,yes,moranconsultants.com,200,0,alive (e-mail only),alive_unclear,HTTP GET home page: title Construction Consulting and Risk Mitigation; service pages not opened
+A1A Restorations,yes,a1arestorations.com,404,,404,dead,HTTP GET home page (site_alive.py)
+RDP Solutions,yes,rdpsolutionsllc.com,200,2,alive,alive_nspire,HTTP GET home page (site_alive.py)
+US Inspection Group,yes,usinspectiongroup.com,200,7,alive,alive_nspire,HTTP GET home page (site_alive.py)
+REAC Inspection Education,yes,reacinspectioneducation.com,200,26,domain not found,alive_nspire,Tavily by name 2026-12-11 (REAC High Scores NSPIRE training and inspections) + HTTP GET home page
+Nan McKay,yes,nanmckay.com,200,4,alive (training and PHA program management),alive_nspire,HTTP GET home page (site_alive.py)
+American Property Consultants,no (found 2026-11-24),hudpass.com,200,36,alive,alive_nspire,HTTP GET home page (site_alive.py)
+Nspire Home Inspections,no (new 2026-12-11),nspireinspectionapp.com,200,21,,alive_nspire,Tavily result for another query + HTTP GET home page
+UPCS Inspectors LLC,no (new 2026-12-11),upcsinspectors.com,200,24,,alive_nspire (training with mock exercises),Tavily result for another query + HTTP GET home page

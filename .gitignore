@@ -36,6 +36,9 @@ venv/
 !03_RESEARCH/DEMAND_RADAR/data/award_niches_v2_naics_2026-11-23.csv
 # сила конкурентов (промпт 22б): выборка фирм по протоколу COMPETITOR_STRENGTH_2026-11-24.md
 !03_RESEARCH/USA_MARKET/data/competitor_strength_2026-11-24.csv
+# повтор Kill (промпт 29в, KILL_RECHECK_2026-12-11.md): сайты фирм IDEA-014 и помесячный поток C и U FMCSA (только итоги)
+!03_RESEARCH/USA_MARKET/data/kill_recheck_idea014_sites_2026-12-11.csv
+!03_RESEARCH/USA_MARKET/data/kill_recheck_fmcsa_cu_monthly_2026-12-11.csv
 # разбор архива ChatGPT: в git — только метод, имена проектов и выводы; расшифровки и индексы с личными данными — нет
 !03_RESEARCH/CHATGPT_ARCHIVE/project_names.csv
 !03_RESEARCH/CHATGPT_ARCHIVE/inventory_chatgpt_2026-06-12.csv
