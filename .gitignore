@@ -41,6 +41,7 @@ venv/
 !03_RESEARCH/USA_MARKET/data/kill_recheck_fmcsa_cu_monthly_2026-12-11.csv
 !03_RESEARCH/USA_MARKET/data/kill_recheck_fda_wl_2026-12-11.csv
 !03_RESEARCH/USA_MARKET/data/kill_recheck_idea015_sites_2026-12-11.csv
+!03_RESEARCH/USA_MARKET/data/kill_recheck_idea018_7a21_2026-12-11.csv
 # разбор архива ChatGPT: в git — только метод, имена проектов и выводы; расшифровки и индексы с личными данными — нет
 !03_RESEARCH/CHATGPT_ARCHIVE/project_names.csv
 !03_RESEARCH/CHATGPT_ARCHIVE/inventory_chatgpt_2026-06-12.csv
